@@ -1,0 +1,21 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Data & Weights
+data/*
+!data/.gitkeep
+weights/*
+!weights/.gitkeep
+*.tif
+*.tiff
+*.pth
+*.faiss
+
+# Node / Frontend
+node_modules/
+dist/
+
+# Environment
+.env
