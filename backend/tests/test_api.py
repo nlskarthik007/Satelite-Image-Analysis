@@ -54,6 +54,11 @@ class BackendApiProductionTests(unittest.TestCase):
 
     def test_health_docs_and_root_redirect(self) -> None:
         """GET /, /docs, and /api/v1/health should respond with expected status and CORS."""
+        from backend.app.main import DATA_DIR as MAIN_DATA_DIR
+        from backend.app.services import search_service
+
+        self.assertEqual(search_service.DATA_DIR.resolve(), MAIN_DATA_DIR.resolve())
+
         resp = self.client.get("/api/v1/health", headers={"Origin": "http://localhost:5173"})
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.headers.get("access-control-allow-origin"), "http://localhost:5173")

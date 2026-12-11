@@ -9,7 +9,7 @@ from typing import Any
 from backend.app.schemas import SearchRequest, SearchResult
 from ml import search_index
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DATA_DIR = PROJECT_ROOT / "data"
 DATES_MANIFEST_PATH = DATA_DIR / "tiles_dates.json"
 
