@@ -10,13 +10,24 @@ import {
   ImageOff,
   Loader2,
   MapPin,
+  Maximize2,
   Play,
   RotateCcw,
   Search,
   SlidersHorizontal,
 } from 'lucide-react'
 import type { BoundingBox, SatelliteScene, SearchFilters } from '../types'
-import { formatBboxDetailed, formatBboxShort } from '../utils/geo'
+import {
+  clampTileSpanKm,
+  estimateTilePixels,
+  formatBboxDetailed,
+  formatBboxShort,
+  getRecommendedZoomForSpan,
+  MAX_TILE_SPAN_KM,
+  MIN_TILE_SPAN_KM,
+  RECOMMENDED_TILE_SPAN_KM,
+  TILE_SPAN_PRESETS_KM,
+} from '../utils/geo'
 
 const EXAMPLE_SEARCH_QUERIES = [
   'Hyderabad',
@@ -130,10 +141,27 @@ export function SearchPanel({
     onSearch(next)
   }
 
+  const handleTileSpanSlider = (rawValue: number) => {
+    onFiltersChange({ ...filters, tileSpanKm: clampTileSpanKm(rawValue) })
+  }
+
+  const handleTileSpanPreset = (presetKm: number) => {
+    const next = { ...filters, tileSpanKm: clampTileSpanKm(presetKm) }
+    onFiltersChange(next)
+    if (next.query.trim()) {
+      onSearch(next)
+    }
+  }
+
+  const tilePx = estimateTilePixels(filters.tileSpanKm)
+  const recZoom = getRecommendedZoomForSpan(filters.tileSpanKm)
+  const isRecommendedSpan = Math.abs(filters.tileSpanKm - RECOMMENDED_TILE_SPAN_KM) < 0.05
+
   const activeFilterCount =
     (filters.startDate ? 1 : 0) +
     (filters.endDate ? 1 : 0) +
     (filters.maxCloudCover !== 25 ? 1 : 0) +
+    (!isRecommendedSpan ? 1 : 0) +
     (filters.aoiEnabled ? 1 : 0)
 
   const hasAnySearchOrFilter =
@@ -314,6 +342,91 @@ export function SearchPanel({
                       {opt.label}
                     </button>
                   ))}
+                </div>
+              </div>
+
+              <div className="space-y-2 rounded-md bg-slate-900/70 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="flex items-center gap-1.5 text-xs text-slate-300"
+                    title="Square ground coverage per tile at native 10 m/px Sentinel-2 scale"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5 text-cyan-400" />
+                    Tile range
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono text-[11px] font-medium text-slate-200">
+                      {filters.tileSpanKm.toFixed(1)} km
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      ({tilePx}px)
+                    </span>
+                    {isRecommendedSpan ? (
+                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                        Rec.
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleTileSpanPreset(RECOMMENDED_TILE_SPAN_KM)}
+                        title="Reset to recommended 2.5 km (256×256 px @ 10 m/px)"
+                        className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-cyan-300 transition-colors hover:bg-slate-700"
+                      >
+                        Reset 2.5
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <input
+                  type="range"
+                  min={MIN_TILE_SPAN_KM}
+                  max={MAX_TILE_SPAN_KM}
+                  step={0.5}
+                  value={filters.tileSpanKm}
+                  onChange={(e) => handleTileSpanSlider(Number(e.target.value))}
+                  onMouseUp={() => {
+                    if (filters.query.trim()) onSearch()
+                  }}
+                  onTouchEnd={() => {
+                    if (filters.query.trim()) onSearch()
+                  }}
+                  aria-label="Tile coverage range in kilometers"
+                  className="w-full accent-cyan-400"
+                />
+
+                <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500">
+                  <span>Min {MIN_TILE_SPAN_KM} km</span>
+                  <span>
+                    Rec. {RECOMMENDED_TILE_SPAN_KM} km • Zoom {recZoom.target}
+                  </span>
+                  <span>Max {MAX_TILE_SPAN_KM} km</span>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1">
+                  {TILE_SPAN_PRESETS_KM.map((presetKm) => {
+                    const active = Math.abs(filters.tileSpanKm - presetKm) < 0.05
+                    const isRec = presetKm === RECOMMENDED_TILE_SPAN_KM
+                    return (
+                      <button
+                        key={presetKm}
+                        type="button"
+                        onClick={() => handleTileSpanPreset(presetKm)}
+                        title={
+                          isRec
+                            ? 'Recommended: 2.5 km (256×256 native 10 m/px)'
+                            : `Set tile coverage to ${presetKm} km (${estimateTilePixels(presetKm)}×${estimateTilePixels(presetKm)} px)`
+                        }
+                        className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
+                            : 'bg-slate-950 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                        }`}
+                      >
+                        {presetKm} km{isRec ? ' ★' : ''}
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
 

@@ -28,7 +28,19 @@ import type {
   LeafletBoundsTuple,
   SatelliteScene,
 } from '../types'
-import { bboxToLeafletBounds, formatBboxShort, getGeometryBounds } from '../utils/geo'
+import {
+  bboxToLeafletBounds,
+  buildSquareBboxFromSpan,
+  DEFAULT_MAP_ZOOM,
+  estimateTilePixels,
+  formatBboxShort,
+  getGeometryBounds,
+  getRecommendedZoomForSpan,
+  MAX_TILE_SPAN_KM,
+  MIN_TILE_SPAN_KM,
+  RECOMMENDED_TILE_SPAN_KM,
+  TILE_SPAN_PRESETS_KM,
+} from '../utils/geo'
 
 export type AnalyzedImageLayerMode = 'none' | 'before' | 'after'
 
@@ -44,26 +56,17 @@ interface MapViewportProps {
   geoJsonOpacity: number
   aoiEnabled: boolean
   aoiBbox: BoundingBox
+  tileSpanKm: number
   fitRequestToken: number
   focusBoundsOverride: LeafletBoundsTuple | null
   onToggleGeoJsonOverlay: (show: boolean) => void
   onGeoJsonOpacityChange: (opacity: number) => void
+  onTileSpanChange: (spanKm: number) => void
   onSelectScene: (scene: SatelliteScene) => void
   onSelectRegion: (regionId: string) => void
   onMapBoundsChange: (bbox: BoundingBox) => void
   onRequestFitBounds: () => void
   onPickMapTile: (bbox: BoundingBox) => void
-}
-
-const PICK_TILE_HALF_SPAN_DEG = 0.012
-
-function buildPickBbox(lat: number, lng: number): BoundingBox {
-  return [
-    Number((lng - PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
-    Number((lat - PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
-    Number((lng + PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
-    Number((lat + PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
-  ]
 }
 
 function getCategoryColor(feature?: ChangeFeature): string {
@@ -82,15 +85,23 @@ function getCategoryColor(feature?: ChangeFeature): string {
 function MapBoundsSynchronizer({
   targetBounds,
   fitRequestToken,
+  zoomRequestToken,
+  targetZoom,
   pickTileMode,
+  tileSpanKm,
   onMapBoundsChange,
+  onMapZoomChange,
   onPickHoverChange,
   onPickMapTile,
 }: {
   targetBounds: LeafletBoundsTuple | null
   fitRequestToken: number
+  zoomRequestToken: number
+  targetZoom: number
   pickTileMode: boolean
+  tileSpanKm: number
   onMapBoundsChange: (bbox: BoundingBox) => void
+  onMapZoomChange: (zoom: number) => void
   onPickHoverChange: (bbox: BoundingBox | null) => void
   onPickMapTile: (bbox: BoundingBox) => void
 }) {
@@ -105,10 +116,14 @@ function MapBoundsSynchronizer({
         Number(b.getEast().toFixed(4)),
         Number(b.getNorth().toFixed(4)),
       ])
+      onMapZoomChange(map.getZoom())
+    },
+    zoomend() {
+      onMapZoomChange(map.getZoom())
     },
     mousemove(e) {
       if (!pickTileMode) return
-      onPickHoverChange(buildPickBbox(e.latlng.lat, e.latlng.lng))
+      onPickHoverChange(buildSquareBboxFromSpan(e.latlng.lat, e.latlng.lng, tileSpanKm))
     },
     mouseout() {
       if (!pickTileMode) return
@@ -117,9 +132,13 @@ function MapBoundsSynchronizer({
     click(e) {
       if (!pickTileMode) return
       onPickHoverChange(null)
-      onPickMapTile(buildPickBbox(e.latlng.lat, e.latlng.lng))
+      onPickMapTile(buildSquareBboxFromSpan(e.latlng.lat, e.latlng.lng, tileSpanKm))
     },
   })
+
+  useEffect(() => {
+    onMapZoomChange(map.getZoom())
+  }, [map, onMapZoomChange])
 
   useEffect(() => {
     if (!targetBounds) return
@@ -129,6 +148,11 @@ function MapBoundsSynchronizer({
       animate: true,
     })
   }, [map, targetBounds, fitRequestToken])
+
+  useEffect(() => {
+    if (zoomRequestToken === 0) return
+    map.setZoom(targetZoom, { animate: true })
+  }, [map, targetZoom, zoomRequestToken])
 
   return null
 }
@@ -155,10 +179,12 @@ export function MapViewport({
   geoJsonOpacity,
   aoiEnabled,
   aoiBbox,
+  tileSpanKm,
   fitRequestToken,
   focusBoundsOverride,
   onToggleGeoJsonOverlay,
   onGeoJsonOpacityChange,
+  onTileSpanChange,
   onSelectScene,
   onSelectRegion,
   onMapBoundsChange,
@@ -170,6 +196,13 @@ export function MapViewport({
   const [sceneOverlayOpacity, setSceneOverlayOpacity] = useState<number>(0.9)
   const [pickTileMode, setPickTileMode] = useState<boolean>(false)
   const [hoverPickBbox, setHoverPickBbox] = useState<BoundingBox | null>(null)
+  const [mapZoom, setMapZoom] = useState<number>(DEFAULT_MAP_ZOOM)
+  const [zoomRequestToken, setZoomRequestToken] = useState<number>(0)
+
+  const tilePx = estimateTilePixels(tileSpanKm)
+  const recZoom = getRecommendedZoomForSpan(tileSpanKm)
+  const isOptimalZoom = mapZoom >= recZoom.min && mapZoom <= recZoom.max
+  const isRecommendedSpan = Math.abs(tileSpanKm - RECOMMENDED_TILE_SPAN_KM) < 0.05
 
   useEffect(() => {
     if (!pickTileMode) {
@@ -422,7 +455,7 @@ export function MapViewport({
           <button
             type="button"
             onClick={() => setPickTileMode((prev) => !prev)}
-            title="Click anywhere on the world map to fetch a 2.5 km × 2.5 km Sentinel-2 tile"
+            title={`Click anywhere on the world map to fetch a ${tileSpanKm.toFixed(1)} km × ${tileSpanKm.toFixed(1)} km (${tilePx}×${tilePx} px) Sentinel-2 tile`}
             className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
               pickTileMode
                 ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/70'
@@ -457,21 +490,61 @@ export function MapViewport({
       {/* Leaflet Canvas */}
       <div className={`relative min-h-0 flex-1 ${pickTileMode ? 'cursor-crosshair' : ''}`}>
         {pickTileMode && (
-          <div className="pointer-events-none absolute top-3 left-1/2 z-[450] -translate-x-1/2 rounded-full bg-slate-950/90 px-3.5 py-1.5 text-xs font-medium text-cyan-200 ring-1 ring-cyan-400/60 shadow-lg">
-            Click anywhere on the map to fetch &amp; analyze a 2.5 km × 2.5 km Sentinel-2 tile (Esc to cancel)
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute top-3 left-1/2 z-[450] flex max-w-[92%] -translate-x-1/2 flex-wrap items-center justify-center gap-2.5 rounded-xl bg-slate-950/92 px-3.5 py-2 text-xs text-slate-200 ring-1 ring-cyan-400/60 shadow-lg backdrop-blur-xs"
+          >
+            <span className="font-medium text-cyan-200">
+              Click map: {tileSpanKm.toFixed(1)} × {tileSpanKm.toFixed(1)} km ({tilePx}px)
+              {isRecommendedSpan ? ' • Rec.' : ''}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="range"
+                min={MIN_TILE_SPAN_KM}
+                max={MAX_TILE_SPAN_KM}
+                step={0.5}
+                value={tileSpanKm}
+                onChange={(e) => onTileSpanChange(Number(e.target.value))}
+                aria-label="Pick tile range in kilometers"
+                className="w-20 accent-cyan-400"
+              />
+              {TILE_SPAN_PRESETS_KM.map((presetKm) => {
+                const active = Math.abs(tileSpanKm - presetKm) < 0.05
+                return (
+                  <button
+                    key={presetKm}
+                    type="button"
+                    onClick={() => onTileSpanChange(presetKm)}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                      active
+                        ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/60'
+                        : 'bg-slate-900 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {presetKm}km{presetKm === RECOMMENDED_TILE_SPAN_KM ? ' ★' : ''}
+                  </button>
+                )
+              })}
+            </div>
+            <span className="text-[11px] text-slate-400">Esc to cancel</span>
           </div>
         )}
         <MapContainer
           center={[12.94, 77.7]}
-          zoom={12}
+          zoom={DEFAULT_MAP_ZOOM}
           className={`h-full w-full bg-slate-950 ${pickTileMode ? 'cursor-crosshair' : ''}`}
           zoomControl={true}
         >
           <MapBoundsSynchronizer
             targetBounds={fitBoundsTarget}
             fitRequestToken={fitRequestToken}
+            zoomRequestToken={zoomRequestToken}
+            targetZoom={recZoom.target}
             pickTileMode={pickTileMode}
+            tileSpanKm={tileSpanKm}
             onMapBoundsChange={onMapBoundsChange}
+            onMapZoomChange={setMapZoom}
             onPickHoverChange={setHoverPickBbox}
             onPickMapTile={(bbox) => {
               setPickTileMode(false)
@@ -592,6 +665,28 @@ export function MapViewport({
             <span className="h-2.5 w-2.5 rounded-xs bg-sky-400" />
             Moderate change
           </span>
+        </div>
+
+        {/* Bottom-Right Zoom & Optimal Scale Guidance Pill */}
+        <div className="absolute right-3 bottom-3 z-[400] flex items-center gap-2 rounded-lg bg-slate-950/85 px-3 py-1.5 text-[11px] text-slate-300 ring-1 ring-slate-800/90 backdrop-blur-xs">
+          <span className="font-mono text-slate-200">Zoom {mapZoom}</span>
+          {isOptimalZoom ? (
+            <span
+              className="text-emerald-300"
+              title={`Zoom ${recZoom.min}–${recZoom.max} is optimal for ${tileSpanKm.toFixed(1)} km Sentinel-2 tiles at 10 m/px`}
+            >
+              • Optimal (Rec. {recZoom.min}–{recZoom.max})
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setZoomRequestToken((n) => n + 1)}
+              title={`Jump to recommended zoom ${recZoom.target} for ${tileSpanKm.toFixed(1)} km tiles`}
+              className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-medium text-cyan-300 ring-1 ring-cyan-500/40 transition-colors hover:bg-cyan-500/30"
+            >
+              Set Rec. Zoom ({recZoom.target})
+            </button>
+          )}
         </div>
       </div>
     </div>

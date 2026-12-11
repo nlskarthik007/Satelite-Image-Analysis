@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -11,6 +13,7 @@ from typing import Any
 import httpx
 import numpy as np
 from PIL import Image
+from pyproj import Geod
 from pystac_client import Client
 import rasterio
 from rasterio.enums import Resampling
@@ -22,9 +25,59 @@ NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 SENTINEL2_COLLECTION = "sentinel-2-l2a"
 TILE_SIZE = 256
 DEFAULT_SPAN_DEG = 0.012  # ~2.5 km x 2.5 km at 10 m Sentinel-2 GSD (~256 px)
+MIN_SPAN_KM = 1.0
+MAX_SPAN_KM = 10.0
+DEFAULT_SPAN_KM = 2.5
+MIN_TILE_PX = 128
+MAX_TILE_PX = 1024
 
+_GEOD = Geod(ellps="WGS84")
 _GEOCODE_CACHE: dict[str, dict[str, Any] | None] = {}
 _STAC_SEARCH_CACHE: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+
+
+def _round_to_32(value: float) -> int:
+    """Round pixel dimension to nearest multiple of 32 clamped to [MIN_TILE_PX, MAX_TILE_PX]."""
+    rounded = int(round(value / 32.0)) * 32
+    return max(MIN_TILE_PX, min(MAX_TILE_PX, rounded))
+
+
+def span_km_to_bbox(lat: float, lon: float, span_km: float) -> list[float]:
+    """Build a roughly square WGS84 bounding box of span_km x span_km centered at (lat, lon)."""
+    clamped = max(MIN_SPAN_KM, min(MAX_SPAN_KM, float(span_km)))
+    half_lat_deg = (clamped / 2.0) / 111.32
+    cos_lat = max(0.2, math.cos(math.radians(lat)))
+    half_lon_deg = (clamped / 2.0) / (111.32 * cos_lat)
+    return [
+        round(max(-180.0, lon - half_lon_deg), 4),
+        round(max(-90.0, lat - half_lat_deg), 4),
+        round(min(180.0, lon + half_lon_deg), 4),
+        round(min(90.0, lat + half_lat_deg), 4),
+    ]
+
+
+def compute_output_shape(bbox: list[float], target_gsd_m: float = 10.0) -> tuple[int, int]:
+    """Compute (height_px, width_px) at ~10 m/px rounded to multiples of 32."""
+    min_lon, min_lat, max_lon, max_lat = bbox
+    mid_lat = (min_lat + max_lat) / 2.0
+    mid_lon = (min_lon + max_lon) / 2.0
+    _, _, width_m = _GEOD.inv(min_lon, mid_lat, max_lon, mid_lat)
+    _, _, height_m = _GEOD.inv(mid_lon, min_lat, mid_lon, max_lat)
+    raw_w = max(1.0, abs(width_m) / target_gsd_m)
+    raw_h = max(1.0, abs(height_m) / target_gsd_m)
+
+    ratio = raw_w / raw_h
+    if 0.82 <= ratio <= 1.22:
+        side = _round_to_32(max(raw_w, raw_h))
+        return side, side
+
+    scale = 1.0
+    max_dim = max(raw_w, raw_h)
+    if max_dim > MAX_TILE_PX:
+        scale = MAX_TILE_PX / max_dim
+    elif max_dim < MIN_TILE_PX:
+        scale = MIN_TILE_PX / max_dim
+    return _round_to_32(raw_h * scale), _round_to_32(raw_w * scale)
 
 
 def _slugify(text: str) -> str:
@@ -33,52 +86,59 @@ def _slugify(text: str) -> str:
     return slug[:36] or "aoi"
 
 
-def geocode_place(query: str) -> dict[str, Any] | None:
-    """Resolve any place/city/landmark name to a ~2.5 km WGS84 bounding box via Nominatim."""
+def geocode_place(query: str, span_km: float | None = None) -> dict[str, Any] | None:
+    """Resolve any place/city/landmark name to a WGS84 bounding box via Nominatim."""
     cleaned = query.strip()
     if not cleaned:
         return None
     cache_key = cleaned.lower()
-    if cache_key in _GEOCODE_CACHE:
-        return _GEOCODE_CACHE[cache_key]
+    base = _GEOCODE_CACHE.get(cache_key)
+    if cache_key not in _GEOCODE_CACHE:
+        try:
+            resp = httpx.get(
+                NOMINATIM_URL,
+                params={"q": cleaned, "format": "json", "limit": 1},
+                headers={"User-Agent": "sat_TS/1.0 (geospatial-change-analysis)"},
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            hits = resp.json()
+        except Exception:
+            _GEOCODE_CACHE[cache_key] = None
+            return None
 
-    try:
-        resp = httpx.get(
-            NOMINATIM_URL,
-            params={"q": cleaned, "format": "json", "limit": 1},
-            headers={"User-Agent": "sat_TS/1.0 (geospatial-change-analysis)"},
-            timeout=10.0,
-        )
-        resp.raise_for_status()
-        hits = resp.json()
-    except Exception:
-        _GEOCODE_CACHE[cache_key] = None
+        if not isinstance(hits, list) or not hits:
+            _GEOCODE_CACHE[cache_key] = None
+            return None
+
+        hit = hits[0]
+        lat = float(hit["lat"])
+        lon = float(hit["lon"])
+        name = str(hit.get("name") or hit.get("display_name", cleaned).split(",")[0]).strip()
+        base = {
+            "name": name,
+            "display_name": str(hit.get("display_name") or name),
+            "slug": _slugify(name),
+            "lat": lat,
+            "lon": lon,
+        }
+        _GEOCODE_CACHE[cache_key] = base
+
+    if base is None:
         return None
 
-    if not isinstance(hits, list) or not hits:
-        _GEOCODE_CACHE[cache_key] = None
-        return None
-
-    hit = hits[0]
-    lat = float(hit["lat"])
-    lon = float(hit["lon"])
-    name = str(hit.get("name") or hit.get("display_name", cleaned).split(",")[0]).strip()
-    bbox = [
-        round(lon - DEFAULT_SPAN_DEG, 4),
-        round(lat - DEFAULT_SPAN_DEG, 4),
-        round(lon + DEFAULT_SPAN_DEG, 4),
-        round(lat + DEFAULT_SPAN_DEG, 4),
-    ]
-    result = {
-        "name": name,
-        "display_name": str(hit.get("display_name") or name),
-        "slug": _slugify(name),
-        "lat": lat,
-        "lon": lon,
-        "bbox": bbox,
-    }
-    _GEOCODE_CACHE[cache_key] = result
-    return result
+    lat = float(base["lat"])
+    lon = float(base["lon"])
+    if span_km is not None:
+        bbox = span_km_to_bbox(lat, lon, span_km)
+    else:
+        bbox = [
+            round(lon - DEFAULT_SPAN_DEG, 4),
+            round(lat - DEFAULT_SPAN_DEG, 4),
+            round(lon + DEFAULT_SPAN_DEG, 4),
+            round(lat + DEFAULT_SPAN_DEG, 4),
+        ]
+    return {**base, "bbox": bbox}
 
 
 def _crop_cog_to_png(
@@ -86,10 +146,12 @@ def _crop_cog_to_png(
     bbox: list[float],
     output_path: Path,
     size: int = TILE_SIZE,
+    out_shape: tuple[int, int] | None = None,
 ) -> None:
-    """Read a 256x256 RGB window from a Cloud-Optimized GeoTIFF and save as PNG."""
+    """Read an RGB window from a Cloud-Optimized GeoTIFF at native 10m scale and save as PNG."""
     if output_path.is_file():
         return
+    out_h, out_w = out_shape if out_shape is not None else (size, size)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     gdal_env = {
         "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
@@ -103,7 +165,7 @@ def _crop_cog_to_png(
             data = src.read(
                 bands,
                 window=window,
-                out_shape=(3, size, size),
+                out_shape=(3, out_h, out_w),
                 resampling=Resampling.bilinear,
                 boundless=True,
                 fill_value=0,
@@ -149,16 +211,19 @@ def fetch_sentinel2_scenes(
     location_name: str | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch up to max_scenes cloud-filtered Sentinel-2 dates across [date_from, date_to]."""
+    out_h, out_w = compute_output_shape(bbox)
     cache_key = (
-        round(bbox[0], 3),
-        round(bbox[1], 3),
-        round(bbox[2], 3),
-        round(bbox[3], 3),
+        round(bbox[0], 4),
+        round(bbox[1], 4),
+        round(bbox[2], 4),
+        round(bbox[3], 4),
         date_from,
         date_to,
         round(float(max_cloud_cover), 1),
         int(max_scenes),
         location_key or "",
+        out_w,
+        out_h,
     )
     cached = _STAC_SEARCH_CACHE.get(cache_key)
     if cached is not None and all(Path(s["image_path"]).is_file() for s in cached):
@@ -192,13 +257,16 @@ def fetch_sentinel2_scenes(
     chosen = _select_evenly_spaced(items, max_scenes=max_scenes)
     loc_key = location_key or f"aoi_{bbox[0]:.2f}_{bbox[1]:.2f}".replace("-", "m").replace(".", "p")
     loc_label = location_name or loc_key.replace("_", " ").title()
+    bbox_sig = hashlib.sha1(
+        f"{bbox[0]:.4f},{bbox[1]:.4f},{bbox[2]:.4f},{bbox[3]:.4f}:{out_w}x{out_h}".encode("utf-8")
+    ).hexdigest()[:8]
 
     def _download_one(item: Any) -> dict[str, Any]:
         acq_date = str(item.properties.get("datetime", ""))[:10]
         cloud = round(float(item.properties.get("eo:cloud_cover", 0.0)), 2)
-        scene_uid = f"{loc_key}_{item.id}"
+        scene_uid = f"{loc_key}_{bbox_sig}_{item.id}"
         png_path = previews_dir / f"{scene_uid}.png"
-        _crop_cog_to_png(item.assets["visual"].href, bbox, png_path)
+        _crop_cog_to_png(item.assets["visual"].href, bbox, png_path, out_shape=(out_h, out_w))
         return {
             "scene_id": scene_uid,
             "stac_item_id": item.id,
@@ -229,10 +297,17 @@ def fetch_sentinel2_pair(
     previews_dir: Path,
     max_cloud_cover: float = 20.0,
     tile_id: str | None = None,
+    span_km: float | None = None,
 ) -> dict[str, Any]:
     """Fetch a Before/After Sentinel-2 L2A pair from Earth Search STAC and crop to PNGs."""
+    target_bbox = bbox
+    if span_km is not None:
+        mid_lon = (bbox[0] + bbox[2]) / 2.0
+        mid_lat = (bbox[1] + bbox[3]) / 2.0
+        target_bbox = span_km_to_bbox(mid_lat, mid_lon, span_km)
+
     scenes = fetch_sentinel2_scenes(
-        bbox=bbox,
+        bbox=target_bbox,
         date_from=date_from,
         date_to=date_to,
         previews_dir=previews_dir,
@@ -242,7 +317,7 @@ def fetch_sentinel2_pair(
     )
     if len(scenes) < 2:
         raise ValueError(
-            f"Found only {len(scenes)} Sentinel-2 visual scene(s) for bbox={bbox} in {date_from}/{date_to}."
+            f"Found only {len(scenes)} Sentinel-2 visual scene(s) for bbox={target_bbox} in {date_from}/{date_to}."
         )
 
     before_scene, after_scene = scenes[0], scenes[-1]
@@ -263,7 +338,7 @@ def fetch_sentinel2_pair(
         "acquisition_date_a": before_scene["acquisition_date"],
         "acquisition_date_b": after_scene["acquisition_date"],
         "cloud_cover": round(max(before_scene["cloud_cover"], after_scene["cloud_cover"]), 2),
-        "bbox": bbox,
+        "bbox": target_bbox,
         "registration_error_px": 0.25,
         "before_image_url": f"/static/previews/{resolved_tile_id}_A.png",
         "after_image_url": f"/static/previews/{resolved_tile_id}_B.png",

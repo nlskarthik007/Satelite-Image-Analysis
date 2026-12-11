@@ -25,7 +25,11 @@ import type {
   SearchFilters,
   WorkspaceViewMode,
 } from './types'
-import { getGeometryBounds } from './utils/geo'
+import {
+  clampTileSpanKm,
+  getGeometryBounds,
+  RECOMMENDED_TILE_SPAN_KM,
+} from './utils/geo'
 
 const DEFAULT_AOI_BBOX: BoundingBox = [77.55, 12.92, 77.65, 13.02]
 
@@ -34,6 +38,7 @@ const INITIAL_FILTERS: SearchFilters = {
   startDate: '',
   endDate: '',
   maxCloudCover: 25,
+  tileSpanKm: RECOMMENDED_TILE_SPAN_KM,
   aoiEnabled: false,
   aoiBbox: DEFAULT_AOI_BBOX,
   topK: 24,
@@ -337,6 +342,19 @@ export function App() {
     })
   }
 
+  const handleTileSpanChange = (spanKm: number, triggerSearch = false) => {
+    const clamped = clampTileSpanKm(spanKm)
+    const next: SearchFilters = { ...filters, tileSpanKm: clamped }
+    setFilters(next)
+    if (triggerSearch && next.query.trim()) {
+      void executeSearch(next).then((result) => {
+        if (result.length > 0) {
+          selectTopPairFromResults(result, confidenceThreshold)
+        }
+      })
+    }
+  }
+
   const handleRequestFitBounds = () => {
     setFocusBoundsOverride(null)
     setFitRequestToken((n) => n + 1)
@@ -508,10 +526,12 @@ export function App() {
                 geoJsonOpacity={geoJsonOpacity}
                 aoiEnabled={filters.aoiEnabled}
                 aoiBbox={filters.aoiBbox}
+                tileSpanKm={filters.tileSpanKm}
                 fitRequestToken={fitRequestToken}
                 focusBoundsOverride={focusBoundsOverride}
                 onToggleGeoJsonOverlay={setShowGeoJsonOverlay}
                 onGeoJsonOpacityChange={setGeoJsonOpacity}
+                onTileSpanChange={(spanKm) => handleTileSpanChange(spanKm, false)}
                 onSelectScene={handleSelectScene}
                 onSelectRegion={handleSelectRegion}
                 onMapBoundsChange={handleMapBoundsChange}
@@ -542,10 +562,12 @@ export function App() {
                   geoJsonOpacity={geoJsonOpacity}
                   aoiEnabled={filters.aoiEnabled}
                   aoiBbox={filters.aoiBbox}
+                  tileSpanKm={filters.tileSpanKm}
                   fitRequestToken={fitRequestToken}
                   focusBoundsOverride={focusBoundsOverride}
                   onToggleGeoJsonOverlay={setShowGeoJsonOverlay}
                   onGeoJsonOpacityChange={setGeoJsonOpacity}
+                  onTileSpanChange={(spanKm) => handleTileSpanChange(spanKm, false)}
                   onSelectScene={handleSelectScene}
                   onSelectRegion={handleSelectRegion}
                   onMapBoundsChange={handleMapBoundsChange}

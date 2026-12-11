@@ -228,15 +228,20 @@ def _save_binary_mask_png(
     return f"/static/outputs/{comparison_id}_mask.png"
 
 
-def _estimate_pixel_area_sqm(bbox: list[float], size: int = 256) -> float:
-    """Estimate ground area (m^2) per pixel for a square tile in EPSG:4326."""
+def _estimate_pixel_area_sqm(
+    bbox: list[float],
+    size: int = 256,
+    height: int | None = None,
+) -> float:
+    """Estimate ground area (m^2) per pixel for a tile in EPSG:4326."""
     min_lon, min_lat, max_lon, max_lat = bbox
     geod = Geod(ellps="WGS84")
     mid_lat = (min_lat + max_lat) / 2.0
     mid_lon = (min_lon + max_lon) / 2.0
     _, _, width_m = geod.inv(min_lon, mid_lat, max_lon, mid_lat)
     _, _, height_m = geod.inv(mid_lon, min_lat, mid_lon, max_lat)
-    return max(0.0, (abs(width_m) * abs(height_m)) / float(size * size))
+    h_px = height if height is not None else size
+    return max(0.0, (abs(width_m) * abs(height_m)) / float(max(1, size) * max(1, h_px)))
 
 
 def _siamese_encoder_ssim_change(
@@ -429,7 +434,7 @@ def _fetch_dynamic_scenes_for_request(
 ) -> list[dict[str, Any]]:
     """Fetch and cache multi-date Sentinel-2 scenes for a (bbox, date_from, date_to, cloud) key."""
     cache_key = (
-        f"{location_key}|{bbox[0]:.3f},{bbox[1]:.3f},{bbox[2]:.3f},{bbox[3]:.3f}"
+        f"{location_key}|{bbox[0]:.4f},{bbox[1]:.4f},{bbox[2]:.4f},{bbox[3]:.4f}"
         f"|{date_from}|{date_to}|c{max_cloud_cover:.0f}"
     )
     if cache_key in _DYNAMIC_STAC_SCENES:
@@ -528,8 +533,11 @@ def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
     # 1. Direct coordinates in query -> fetch multi-date Sentinel-2 scenes immediately.
     if parsed.get("coords") is not None:
         lat, lon = parsed["coords"]
-        span = stac_fetcher.DEFAULT_SPAN_DEG
-        coord_bbox = [round(lon - span, 4), round(lat - span, 4), round(lon + span, 4), round(lat + span, 4)]
+        if request.span_km is not None:
+            coord_bbox = stac_fetcher.span_km_to_bbox(lat, lon, request.span_km)
+        else:
+            span = stac_fetcher.DEFAULT_SPAN_DEG
+            coord_bbox = [round(lon - span, 4), round(lat - span, 4), round(lon + span, 4), round(lat + span, 4)]
         loc_key = f"coord_{lon:.3f}_{lat:.3f}".replace("-", "m").replace(".", "p")
         try:
             dynamic_scenes = _fetch_dynamic_scenes_for_request(
@@ -549,7 +557,11 @@ def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
     # 2. Place/city/region extracted from natural query -> geocode & fetch multi-date STAC scenes.
     place_query = parsed["place_query"]
     if place_query:
-        place = stac_fetcher.geocode_place(place_query)
+        place = (
+            stac_fetcher.geocode_place(place_query, span_km=request.span_km)
+            if request.span_km is not None
+            else stac_fetcher.geocode_place(place_query)
+        )
         if place is not None:
             try:
                 dynamic_scenes = _fetch_dynamic_scenes_for_request(
@@ -917,7 +929,7 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
         )
 
     h, w = mask_array.shape[:2]
-    pixel_area = _estimate_pixel_area_sqm(tile["bbox"], size=w)
+    pixel_area = _estimate_pixel_area_sqm(tile["bbox"], size=w, height=h)
     changed_area_sqm = round(float(np.sum(mask_array > 0)) * pixel_area, 2)
     affine_transform = rasterio_from_bounds(*tile["bbox"], width=w, height=h)
     img_a_rgb = infer_cd._load_rgb_image(t1_path)
@@ -1000,14 +1012,17 @@ def health_check() -> HealthResponse:
 def fetch_stac_tile_endpoint(request: TileFetchRequest) -> TileFetchResponse:
     """Fetch a real Sentinel-2 L2A Before/After tile pair from Earth Search STAC."""
     try:
-        tile = stac_fetcher.fetch_sentinel2_pair(
-            bbox=request.bbox,
-            date_from=request.date_from,
-            date_to=request.date_to,
-            previews_dir=PREVIEWS_DIR,
-            max_cloud_cover=request.max_cloud_cover,
-            tile_id=request.tile_id,
-        )
+        fetch_kwargs: dict[str, Any] = {
+            "bbox": request.bbox,
+            "date_from": request.date_from,
+            "date_to": request.date_to,
+            "previews_dir": PREVIEWS_DIR,
+            "max_cloud_cover": request.max_cloud_cover,
+            "tile_id": request.tile_id,
+        }
+        if request.span_km is not None:
+            fetch_kwargs["span_km"] = request.span_km
+        tile = stac_fetcher.fetch_sentinel2_pair(**fetch_kwargs)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except Exception as exc:

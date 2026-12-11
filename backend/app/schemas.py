@@ -42,6 +42,12 @@ class SearchRequest(BaseModel):
         le=100.0,
         description="Optional maximum cloud cover percentage (0-100).",
     )
+    span_km: float | None = Field(
+        default=None,
+        ge=1.0,
+        le=10.0,
+        description="Optional square search tile span in km (1.0-10.0, recommended 2.5).",
+    )
     top_k: int = Field(default=5, ge=1, le=50, description="Number of ranked tiles to return.")
 
     @field_validator("query")
@@ -130,6 +136,12 @@ class TileFetchRequest(BaseModel):
     date_from: str = Field(default="2024-01-01", description="Start date (YYYY-MM-DD).")
     date_to: str = Field(default="2024-12-31", description="End date (YYYY-MM-DD).")
     max_cloud_cover: float = Field(default=20.0, ge=0.0, le=100.0)
+    span_km: float | None = Field(
+        default=None,
+        ge=1.0,
+        le=10.0,
+        description="Optional square tile span in km (1.0-10.0, recommended 2.5).",
+    )
     tile_id: str | None = Field(default=None, description="Optional custom tile identifier.")
 
     @field_validator("bbox")

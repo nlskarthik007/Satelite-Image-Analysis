@@ -421,6 +421,32 @@ class BackendApiProductionTests(unittest.TestCase):
         self.assertIn("infrastructure", categories)
         self.assertIn("vegetation_loss", categories)
 
+    def test_dynamic_span_km_scaling_and_validation(self) -> None:
+        """Dynamic span_km (1..10 km) scales output pixel size at ~10 m/px and validates bounds."""
+        from backend.app.main import _estimate_pixel_area_sqm
+        from backend.app.services.stac_fetcher import compute_output_shape, span_km_to_bbox
+
+        box_1 = span_km_to_bbox(17.385, 78.486, 1.0)
+        box_25 = span_km_to_bbox(17.385, 78.486, 2.5)
+        box_5 = span_km_to_bbox(17.385, 78.486, 5.0)
+        box_10 = span_km_to_bbox(17.385, 78.486, 10.0)
+
+        self.assertEqual(compute_output_shape(box_1), (128, 128))
+        self.assertEqual(compute_output_shape(box_25), (256, 256))
+        self.assertEqual(compute_output_shape(box_5), (512, 512))
+        h10, w10 = compute_output_shape(box_10)
+        self.assertEqual(h10, w10)
+        self.assertIn(h10, (992, 1024))
+
+        px_area_5 = _estimate_pixel_area_sqm(box_5, size=512, height=512)
+        self.assertGreater(px_area_5, 80.0)
+        self.assertLess(px_area_5, 115.0)
+
+        bad_low = self.client.post("/api/v1/search", json={"query": "Hyderabad", "span_km": 0.5})
+        self.assertEqual(bad_low.status_code, 422)
+        bad_high = self.client.post("/api/v1/search", json={"query": "Hyderabad", "span_km": 15.0})
+        self.assertEqual(bad_high.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

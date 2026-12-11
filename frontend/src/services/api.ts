@@ -310,6 +310,7 @@ export async function searchScenes(
     date_from: filters.startDate || null,
     date_to: filters.endDate || null,
     max_cloud_cover: filters.maxCloudCover,
+    span_km: filters.tileSpanKm,
     top_k: filters.topK,
   }
 

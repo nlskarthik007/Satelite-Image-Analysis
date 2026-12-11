@@ -31,6 +31,7 @@ export interface BackendSearchRequest {
   date_from?: string | null
   date_to?: string | null
   max_cloud_cover?: number | null
+  span_km?: number | null
   top_k?: number
 }
 
@@ -110,6 +111,7 @@ export interface SearchFilters {
   startDate: string
   endDate: string
   maxCloudCover: number
+  tileSpanKm: number
   aoiEnabled: boolean
   aoiBbox: BoundingBox
   topK: number
