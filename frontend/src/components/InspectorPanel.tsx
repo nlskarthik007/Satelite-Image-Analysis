@@ -117,11 +117,6 @@ export function InspectorPanel({
           <SlidersHorizontal className="h-3.5 w-3.5 text-cyan-400" />
           <h2>Change Inspector</h2>
         </div>
-        {comparison?.isMock && (
-          <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[9px] text-slate-300">
-            MOCK DATA
-          </span>
-        )}
       </div>
 
       {/* Scrollable Inspector Content */}

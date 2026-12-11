@@ -1,7 +1,6 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Columns2,
-  Database,
   Layers,
   Map as MapIcon,
   Radio,
@@ -11,7 +10,6 @@ import { InspectorPanel } from './components/InspectorPanel'
 import { MapViewport } from './components/MapViewport'
 import { SearchPanel } from './components/SearchPanel'
 import { SwipeCompare } from './components/SwipeCompare'
-import { buildMockComparison, DEFAULT_AOI_BBOX, MOCK_SCENES } from './data/mockData'
 import {
   checkBackendHealth,
   formatApiError,
@@ -22,13 +20,14 @@ import {
 import type {
   BoundingBox,
   ComparisonAnalysis,
-  DataSourceMode,
   LeafletBoundsTuple,
   SatelliteScene,
   SearchFilters,
   WorkspaceViewMode,
 } from './types'
 import { getGeometryBounds } from './utils/geo'
+
+const DEFAULT_AOI_BBOX: BoundingBox = [77.55, 12.92, 77.65, 13.02]
 
 const INITIAL_FILTERS: SearchFilters = {
   query: '',
@@ -40,7 +39,6 @@ const INITIAL_FILTERS: SearchFilters = {
 }
 
 export function App() {
-  const [dataMode, setDataMode] = useState<DataSourceMode>('mock')
   const [backendStatus, setBackendStatus] = useState<{
     checked: boolean
     ok: boolean
@@ -48,65 +46,43 @@ export function App() {
   }>({
     checked: false,
     ok: false,
-    message: 'Mock mode active',
+    message: `Connecting (${getApiBaseUrl()})...`,
   })
 
   const [viewMode, setViewMode] = useState<WorkspaceViewMode>('split')
   const [filters, setFilters] = useState<SearchFilters>(INITIAL_FILTERS)
-  const [scenes, setScenes] = useState<SatelliteScene[]>(() => MOCK_SCENES)
+  const [scenes, setScenes] = useState<SatelliteScene[]>([])
   const [searchLoading, setSearchLoading] = useState<boolean>(false)
   const [searchError, setSearchError] = useState<string | null>(null)
 
-  const [selectedScene, setSelectedScene] = useState<SatelliteScene | null>(MOCK_SCENES[1] ?? null)
-  const [t1Scene, setT1Scene] = useState<SatelliteScene | null>(MOCK_SCENES[0] ?? null)
-  const [t2Scene, setT2Scene] = useState<SatelliteScene | null>(MOCK_SCENES[1] ?? null)
+  const [selectedScene, setSelectedScene] = useState<SatelliteScene | null>(null)
+  const [t1Scene, setT1Scene] = useState<SatelliteScene | null>(null)
+  const [t2Scene, setT2Scene] = useState<SatelliteScene | null>(null)
 
-  const [comparison, setComparison] = useState<ComparisonAnalysis | null>(() =>
-    MOCK_SCENES[0] && MOCK_SCENES[1]
-      ? buildMockComparison(MOCK_SCENES[0], MOCK_SCENES[1], 0.5)
-      : null,
-  )
+  const [comparison, setComparison] = useState<ComparisonAnalysis | null>(null)
   const [comparisonLoading, setComparisonLoading] = useState<boolean>(false)
   const [comparisonError, setComparisonError] = useState<string | null>(null)
 
   const [confidenceThreshold, setConfidenceThreshold] = useState<number>(0.5)
   const [showGeoJsonOverlay, setShowGeoJsonOverlay] = useState<boolean>(true)
   const [geoJsonOpacity, setGeoJsonOpacity] = useState<number>(0.75)
-  const [selectedRegionId, setSelectedRegionId] = useState<string | null>('CHG-BLR-01')
+  const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null)
 
   const [fitRequestToken, setFitRequestToken] = useState<number>(0)
   const [focusBoundsOverride, setFocusBoundsOverride] = useState<LeafletBoundsTuple | null>(null)
   const currentMapBboxRef = useRef<BoundingBox | null>(null)
   const [hasMapBounds, setHasMapBounds] = useState<boolean>(false)
 
-  const executeSearch = useCallback(
-    async (activeFilters: SearchFilters, activeMode: DataSourceMode) => {
-      setSearchLoading(true)
-      setSearchError(null)
-      try {
-        const result = await searchScenes(activeFilters, activeMode)
-        setScenes(result)
-      } catch (err) {
-        setSearchError(formatApiError(err))
-        setScenes([])
-      } finally {
-        setSearchLoading(false)
-      }
-    },
-    [],
-  )
-
   const executeComparison = useCallback(
     async (
       beforeScene: SatelliteScene,
       afterScene: SatelliteScene,
       threshold: number,
-      activeMode: DataSourceMode,
     ) => {
       setComparisonLoading(true)
       setComparisonError(null)
       try {
-        const analysis = await runComparison(beforeScene, afterScene, threshold, activeMode)
+        const analysis = await runComparison(beforeScene, afterScene, threshold)
         setComparison(analysis)
         const firstRegion =
           analysis.geojson?.features.find(
@@ -126,38 +102,72 @@ export function App() {
     [],
   )
 
-  const handleModeSwitch = async (nextMode: DataSourceMode) => {
-    setDataMode(nextMode)
-    if (nextMode === 'live') {
+  const executeSearch = useCallback(
+    async (activeFilters: SearchFilters): Promise<SatelliteScene[]> => {
+      setSearchLoading(true)
+      setSearchError(null)
+      try {
+        const result = await searchScenes(activeFilters)
+        setScenes(result)
+        return result
+      } catch (err) {
+        setSearchError(formatApiError(err))
+        setScenes([])
+        return []
+      } finally {
+        setSearchLoading(false)
+      }
+    },
+    [],
+  )
+
+  useEffect(() => {
+    let active = true
+    const initLiveWorkbench = async () => {
       const health = await checkBackendHealth()
+      if (!active) return
       setBackendStatus({
         checked: true,
         ok: health.ok,
         message: health.ok ? `Connected (${getApiBaseUrl()})` : health.statusText,
       })
-      void executeSearch(filters, 'live')
-    } else {
-      setBackendStatus({
-        checked: false,
-        ok: false,
-        message: 'Mock mode active',
-      })
-      setSearchError(null)
-      setComparisonError(null)
-      void executeSearch(filters, 'mock')
-      if (t1Scene && t2Scene) {
-        void executeComparison(t1Scene, t2Scene, confidenceThreshold, 'mock')
+
+      const initialScenes = await executeSearch(INITIAL_FILTERS)
+      if (!active || initialScenes.length === 0) return
+
+      const counts = new Map<string, SatelliteScene[]>()
+      for (const s of initialScenes) {
+        const list = counts.get(s.locationKey) ?? []
+        list.push(s)
+        counts.set(s.locationKey, list)
+      }
+      const pairedGroup = Array.from(counts.values()).find((group) => group.length >= 2)
+      const before = pairedGroup ? pairedGroup[0] : initialScenes[0]
+      const after = pairedGroup
+        ? pairedGroup[pairedGroup.length - 1]
+        : initialScenes[1] ?? initialScenes[0]
+
+      setSelectedScene(after)
+      setT1Scene(before)
+      setT2Scene(after)
+      if (before && after && before.id !== after.id) {
+        void executeComparison(before, after, 0.5)
       }
     }
-  }
+
+    void initLiveWorkbench()
+    return () => {
+      active = false
+    }
+  }, [executeComparison, executeSearch])
 
   const handleSearch = (overrideFilters?: SearchFilters) => {
-    void executeSearch(overrideFilters ?? filters, dataMode)
+    void executeSearch(overrideFilters ?? filters)
   }
 
   const handleResetFilters = () => {
     setFilters(INITIAL_FILTERS)
-    void executeSearch(INITIAL_FILTERS, dataMode)
+    void executeSearch(INITIAL_FILTERS)
   }
 
   const handleSelectScene = (scene: SatelliteScene) => {
@@ -165,7 +175,6 @@ export function App() {
     setFocusBoundsOverride(null)
     setFitRequestToken((n) => n + 1)
 
-    // In mock mode, if user selects a scene from a different site, auto-pair its site dates for smooth exploration.
     const alreadyInActiveSite =
       t1Scene?.locationKey === scene.locationKey || t2Scene?.locationKey === scene.locationKey
     if (!alreadyInActiveSite) {
@@ -177,7 +186,7 @@ export function App() {
         const after = sameSite[sameSite.length - 1]
         setT1Scene(before)
         setT2Scene(after)
-        void executeComparison(before, after, confidenceThreshold, dataMode)
+        void executeComparison(before, after, confidenceThreshold)
       }
     }
   }
@@ -186,7 +195,7 @@ export function App() {
     setT1Scene(scene)
     setSelectedScene(scene)
     if (t2Scene && t2Scene.id !== scene.id) {
-      void executeComparison(scene, t2Scene, confidenceThreshold, dataMode)
+      void executeComparison(scene, t2Scene, confidenceThreshold)
     }
   }
 
@@ -194,7 +203,7 @@ export function App() {
     setT2Scene(scene)
     setSelectedScene(scene)
     if (t1Scene && t1Scene.id !== scene.id) {
-      void executeComparison(t1Scene, scene, confidenceThreshold, dataMode)
+      void executeComparison(t1Scene, scene, confidenceThreshold)
     }
   }
 
@@ -204,12 +213,12 @@ export function App() {
     const nextT2 = t1Scene
     setT1Scene(nextT1)
     setT2Scene(nextT2)
-    void executeComparison(nextT1, nextT2, confidenceThreshold, dataMode)
+    void executeComparison(nextT1, nextT2, confidenceThreshold)
   }
 
   const handleRunComparison = () => {
     if (!t1Scene || !t2Scene || t1Scene.id === t2Scene.id) return
-    void executeComparison(t1Scene, t2Scene, confidenceThreshold, dataMode)
+    void executeComparison(t1Scene, t2Scene, confidenceThreshold)
   }
 
   const handleSelectRegion = (regionId: string | null) => {
@@ -241,7 +250,7 @@ export function App() {
       aoiBbox: currentMapBboxRef.current,
     }
     setFilters(next)
-    void executeSearch(next, dataMode)
+    void executeSearch(next)
   }
 
   const handleRequestFitBounds = () => {
@@ -317,49 +326,14 @@ export function App() {
           </button>
         </div>
 
-        {/* Data Source Mode Switch (Mock vs Live FastAPI) */}
+        {/* Live FastAPI Status */}
         <div className="flex items-center gap-2">
           <div
-            className="hidden items-center gap-1.5 font-mono text-[10px] text-slate-400 xl:flex"
+            className="flex items-center gap-1.5 rounded border border-slate-800 bg-slate-900 px-2.5 py-1 font-mono text-[10px] text-slate-300"
             title={backendStatus.message}
           >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                dataMode === 'mock'
-                  ? 'bg-amber-400'
-                  : backendStatus.ok
-                    ? 'bg-emerald-400'
-                    : 'bg-rose-400'
-              }`}
-            />
-            <span className="max-w-[180px] truncate">{backendStatus.message}</span>
-          </div>
-
-          <div className="flex overflow-hidden rounded border border-slate-700 bg-slate-900 p-0.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => void handleModeSwitch('mock')}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
-                dataMode === 'mock'
-                  ? 'bg-amber-500/20 text-amber-300'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Database className="h-3 w-3" />
-              Mock
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleModeSwitch('live')}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
-                dataMode === 'live'
-                  ? 'bg-emerald-500/20 text-emerald-300'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Radio className="h-3 w-3" />
-              Live API
-            </button>
+            <Radio className={`h-3 w-3 ${backendStatus.ok ? 'text-emerald-400' : 'text-rose-400'}`} />
+            <span className="max-w-[200px] truncate">{backendStatus.message}</span>
           </div>
         </div>
       </header>

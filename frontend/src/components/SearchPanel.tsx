@@ -13,9 +13,15 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react'
-import { EXAMPLE_SEARCH_QUERIES } from '../data/mockData'
 import type { BoundingBox, SatelliteScene, SearchFilters } from '../types'
 import { formatBboxDetailed, formatBboxShort } from '../utils/geo'
+
+const EXAMPLE_SEARCH_QUERIES = [
+  'built-up areas',
+  'dense vegetation',
+  'coastal port',
+  'stac',
+]
 
 interface SearchPanelProps {
   filters: SearchFilters
@@ -302,11 +308,6 @@ export function SearchPanel({
         <span>
           {loading ? 'Searching index...' : `${results.length} matching scene${results.length === 1 ? '' : 's'}`}
         </span>
-        {results.some((r) => r.isMock) && (
-          <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[9px] text-slate-300">
-            MOCK INDEX
-          </span>
-        )}
       </div>
 
       {/* Scrollable Results List */}

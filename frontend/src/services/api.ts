@@ -1,5 +1,4 @@
 import axios, { AxiosError } from 'axios'
-import { buildMockComparison, MOCK_SCENES } from '../data/mockData'
 import type {
   BackendComparisonRequest,
   BackendComparisonResponse,
@@ -11,7 +10,6 @@ import type {
   ChangeFeature,
   ChangeFeatureCollection,
   ComparisonAnalysis,
-  DataSourceMode,
   GeoJsonGeometry,
   SatelliteScene,
   SearchFilters,
@@ -51,12 +49,12 @@ export function formatApiError(error: unknown): string {
       return `Request timed out while contacting ${getApiBaseUrl()}.`
     }
     if (!axiosErr.response) {
-      return `Backend unavailable at ${getApiBaseUrl()}. Start FastAPI or switch to Mock Data mode.`
+      return `Backend unavailable at ${getApiBaseUrl()}. Ensure the FastAPI server is running.`
     }
     const status = axiosErr.response.status
     const detail = axiosErr.response.data?.detail
     if (status === 404) {
-      return `Endpoint not implemented on backend yet (404 Not Found). Switch to Mock Data mode to continue.`
+      return detail ? `Not found (404): ${detail}` : 'Requested tile or endpoint was not found (404).'
     }
     return detail ? `API error (${status}): ${detail}` : `API request failed with HTTP ${status}.`
   }
@@ -133,7 +131,6 @@ export function adaptBackendSearchResult(raw: BackendSearchResult): SatelliteSce
     thumbnailUrl,
     crs: readString(meta, ['crs', 'epsg']) ?? 'EPSG:4326',
     tags: Array.isArray(meta.tags) ? meta.tags.filter((t): t is string => typeof t === 'string') : [],
-    isMock: false,
   }
 }
 
@@ -259,74 +256,17 @@ export function adaptBackendComparisonResponse(
     thresholdUsed: threshold,
     geojson: collection,
     geojsonWarning: warning,
-    isMock: false,
   }
 }
 
 // ---------------------------------------------------------------------------
-// Spatial & Mock Filtering Helpers
+// Spatial Filtering Helpers
 // ---------------------------------------------------------------------------
 
 export function bboxesIntersect(a: BoundingBox, b: BoundingBox): boolean {
   const [aMinLon, aMinLat, aMaxLon, aMaxLat] = a
   const [bMinLon, bMinLat, bMaxLon, bMaxLat] = b
   return aMinLon <= bMaxLon && aMaxLon >= bMinLon && aMinLat <= bMaxLat && aMaxLat >= bMinLat
-}
-
-function filterMockScenes(filters: SearchFilters): SatelliteScene[] {
-  const query = filters.query.trim().toLowerCase()
-  const tokens = query.split(/\s+/).filter(Boolean)
-
-  const scored = MOCK_SCENES.map((scene) => {
-    const haystack = [
-      scene.id,
-      scene.locationName,
-      scene.sensor,
-      ...scene.tags,
-    ]
-      .join(' ')
-      .toLowerCase()
-
-    let matchBoost = 0
-    if (tokens.length === 0) {
-      matchBoost = 1
-    } else {
-      for (const token of tokens) {
-        if (haystack.includes(token)) {
-          matchBoost += 1
-        }
-      }
-    }
-
-    return {
-      scene: {
-        ...scene,
-        similarityScore:
-          tokens.length === 0
-            ? scene.similarityScore
-            : Math.min(0.99, Number((scene.similarityScore * 0.55 + (matchBoost / tokens.length) * 0.44).toFixed(2))),
-      },
-      matched: tokens.length === 0 || matchBoost > 0,
-    }
-  })
-
-  return scored
-    .filter(({ matched }) => matched)
-    .map(({ scene }) => scene)
-    .filter((scene) => {
-      if (filters.startDate && scene.acquisitionDate < filters.startDate) return false
-      if (filters.endDate && scene.acquisitionDate > filters.endDate) return false
-      if (filters.aoiEnabled && scene.bbox && !bboxesIntersect(scene.bbox, filters.aoiBbox)) {
-        return false
-      }
-      return true
-    })
-    .sort((a, b) => b.similarityScore - a.similarityScore)
-    .slice(0, filters.topK)
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 // ---------------------------------------------------------------------------
@@ -348,15 +288,7 @@ export async function checkBackendHealth(): Promise<{ ok: boolean; statusText: s
   }
 }
 
-export async function searchScenes(
-  filters: SearchFilters,
-  mode: DataSourceMode,
-): Promise<SatelliteScene[]> {
-  if (mode === 'mock') {
-    await delay(180)
-    return filterMockScenes(filters)
-  }
-
+export async function searchScenes(filters: SearchFilters): Promise<SatelliteScene[]> {
   const payload: BackendSearchRequest = {
     query: filters.query.trim() || 'satellite scene',
     bbox: filters.aoiEnabled ? filters.aoiBbox : null,
@@ -372,7 +304,6 @@ export async function searchScenes(
   const rawResults = Array.isArray(response.data) ? response.data : (response.data?.results ?? [])
   const adapted = rawResults.map(adaptBackendSearchResult)
 
-  // Client-side date/AOI filter fallback until backend search schema supports them directly.
   return adapted.filter((scene) => {
     if (filters.startDate && scene.acquisitionDate !== 'Unknown Date' && scene.acquisitionDate < filters.startDate) {
       return false
@@ -391,13 +322,7 @@ export async function runComparison(
   t1Scene: SatelliteScene,
   t2Scene: SatelliteScene,
   threshold: number,
-  mode: DataSourceMode,
 ): Promise<ComparisonAnalysis> {
-  if (mode === 'mock') {
-    await delay(220)
-    return buildMockComparison(t1Scene, t2Scene, threshold)
-  }
-
   const payload: BackendComparisonRequest =
     t1Scene.id === t2Scene.id
       ? { tile_id: t1Scene.id, threshold }

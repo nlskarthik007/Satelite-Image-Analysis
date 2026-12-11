@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from typing import Any
 
@@ -148,6 +149,7 @@ _TILE_BY_PAIR: dict[tuple[str, str], dict[str, Any]] = {
     (entry["scene_a_id"], entry["scene_b_id"]): entry for entry in _MOCK_CATALOG
 }
 _STAC_TILES: dict[str, dict[str, Any]] = stac_fetcher.load_stac_manifest(STAC_MANIFEST_PATH)
+_INDEXED_TILES: dict[str, dict[str, Any]] = {}
 
 
 def _ensure_static_directories() -> None:
@@ -327,9 +329,21 @@ def _score_mock_tile(query_tokens: set[str], tile: dict[str, Any], idx: int) -> 
 
 
 def _mock_search(request: SearchRequest) -> list[SearchResult]:
-    """Return deterministic ranked tiles matching query, bbox, and date filters."""
+    """Return deterministic ranked tiles (including fetched STAC tiles) matching filters."""
     query_tokens = set(request.query.lower().split())
     scored: list[tuple[float, dict[str, Any]]] = []
+
+    for stac_tile in _STAC_TILES.values():
+        if request.bbox is not None and not _bboxes_intersect(stac_tile["bbox"], request.bbox):
+            continue
+        acq_date = stac_tile.get("acquisition_date", "")
+        if request.date_from and acq_date and acq_date < request.date_from:
+            continue
+        if request.date_to and acq_date and acq_date > request.date_to:
+            continue
+        stac_tokens = {stac_tile["tile_id"].lower(), "stac", "sentinel", "satellite", "scene"}
+        stac_score = 0.96 if (query_tokens & stac_tokens) else 0.88
+        scored.append((stac_score, stac_tile))
 
     for idx, tile in enumerate(_MOCK_CATALOG):
         if not tile["searchable"]:
@@ -345,7 +359,48 @@ def _mock_search(request: SearchRequest) -> list[SearchResult]:
 
     scored.sort(key=lambda item: (-item[0], item[1]["tile_id"]))
     results: list[SearchResult] = []
-    for score, tile in scored[: request.top_k]:
+    for score, tile in scored:
+        if len(results) >= request.top_k:
+            break
+        if tile.get("source") == "earth-search-stac":
+            before_url = tile["before_image_url"]
+            after_url = tile["after_image_url"]
+            for scene_id, acq_key, img_url, label in (
+                (tile["scene_a_id"], "acquisition_date_a", before_url, "Before"),
+                (tile["scene_b_id"], "acquisition_date_b", after_url, "After"),
+            ):
+                if len(results) >= request.top_k:
+                    break
+                acq = tile.get(acq_key, tile["acquisition_date"])
+                results.append(
+                    SearchResult(
+                        tile_id=scene_id,
+                        score=score,
+                        acquisition_date=acq,
+                        cloud_cover=tile["cloud_cover"],
+                        bbox=tile["bbox"],
+                        preview_url=img_url,
+                        before_image_url=before_url,
+                        after_image_url=after_url,
+                        metadata={
+                            "scene_a_id": tile["scene_a_id"],
+                            "scene_b_id": tile["scene_b_id"],
+                            "location_key": tile["tile_id"],
+                            "location_name": f"{tile['tile_id']} ({label})",
+                            "sensor": "Sentinel-2 L2A (STAC)",
+                            "acquisition_date": acq,
+                            "cloud_cover_pct": tile["cloud_cover"],
+                            "image_url": img_url,
+                            "before_image_url": before_url,
+                            "after_image_url": after_url,
+                            "raster_path": scene_id,
+                            "tags": ["stac", "sentinel-2", tile["tile_id"]],
+                            "source": "earth-search-stac",
+                        },
+                    )
+                )
+            continue
+
         before_url, after_url = _ensure_mock_tile_previews(tile)
         results.append(
             SearchResult(
@@ -377,11 +432,87 @@ def _mock_search(request: SearchRequest) -> list[SearchResult]:
     return results
 
 
+def _register_indexed_tile(result: SearchResult) -> None:
+    """Cache tile metadata returned by Member 2's search service for /comparisons lookup."""
+    meta = result.metadata or {}
+    tile_id = result.tile_id
+    before_url = result.before_image_url or result.preview_url or f"/static/previews/{tile_id}_A.png"
+    after_url = result.after_image_url or f"/static/previews/{tile_id}_B.png"
+    _INDEXED_TILES[tile_id] = {
+        "tile_id": tile_id,
+        "comparison_id": f"cmp_{tile_id}",
+        "scene_a_id": str(meta.get("scene_a_id") or f"{tile_id}_A"),
+        "scene_b_id": str(meta.get("scene_b_id") or f"{tile_id}_B"),
+        "acquisition_date": result.acquisition_date or str(meta.get("acquisition_date", "")),
+        "cloud_cover": result.cloud_cover or 0.0,
+        "bbox": result.bbox or [77.58, 12.96, 77.60, 12.98],
+        "registration_error_px": float(meta.get("registration_error_px", 0.25)),
+        "changed_area_sqm": float(meta.get("changed_area_sqm", 0.0)),
+        "confidence": float(meta.get("confidence", 0.0)),
+        "before_image_url": before_url,
+        "after_image_url": after_url,
+        "before_path": meta.get("before_path") or meta.get("t1_path"),
+        "after_path": meta.get("after_path") or meta.get("t2_path"),
+        "source": str(meta.get("source") or "faiss-index"),
+    }
+
+
+def _normalize_search_result(item: SearchResult | dict[str, Any]) -> SearchResult:
+    """Normalize a SearchResult or dict from Member 2 into the locked SearchResult schema."""
+    res = item if isinstance(item, SearchResult) else SearchResult(**item)
+    meta = dict(res.metadata or {})
+    before_url = res.before_image_url or res.preview_url or meta.get("before_image_url") or meta.get("preview_url")
+    after_url = res.after_image_url or meta.get("after_image_url")
+    acq = res.acquisition_date or meta.get("acquisition_date")
+    cloud = res.cloud_cover if res.cloud_cover is not None else meta.get("cloud_cover_pct")
+
+    meta.setdefault("location_key", res.tile_id)
+    meta.setdefault("location_name", res.tile_id)
+    meta.setdefault("sensor", "Sentinel-2 L2A")
+    if acq is not None:
+        meta.setdefault("acquisition_date", acq)
+    if cloud is not None:
+        meta.setdefault("cloud_cover_pct", cloud)
+    if before_url:
+        meta.setdefault("image_url", before_url)
+        meta.setdefault("before_image_url", before_url)
+    if after_url:
+        meta.setdefault("after_image_url", after_url)
+
+    normalized = res.model_copy(
+        update={
+            "acquisition_date": acq,
+            "cloud_cover": cloud,
+            "preview_url": res.preview_url or before_url,
+            "before_image_url": before_url,
+            "after_image_url": after_url,
+            "metadata": meta,
+        }
+    )
+    _register_indexed_tile(normalized)
+    return normalized
+
+
 def _resolve_tile_entry(request: ComparisonRequest) -> dict[str, Any]:
-    """Resolve a tile entry from STAC manifest or mock catalog, raising 404 if absent."""
+    """Resolve a tile entry from indexed, STAC, or mock catalogs, raising 404 if absent."""
     if request.tile_id:
         tid = request.tile_id.strip()
-        tile = _STAC_TILES.get(tid) or _TILE_BY_ID.get(tid)
+        tile = _INDEXED_TILES.get(tid) or _STAC_TILES.get(tid) or _TILE_BY_ID.get(tid)
+        if tile is None:
+            disk_a = PREVIEWS_DIR / f"{tid}_A.png"
+            disk_b = PREVIEWS_DIR / f"{tid}_B.png"
+            if disk_a.exists() and disk_b.exists():
+                tile = {
+                    "tile_id": tid,
+                    "comparison_id": f"cmp_{tid}",
+                    "scene_a_id": f"{tid}_A",
+                    "scene_b_id": f"{tid}_B",
+                    "bbox": [77.58, 12.96, 77.60, 12.98],
+                    "registration_error_px": 0.25,
+                    "before_image_url": f"/static/previews/{tid}_A.png",
+                    "after_image_url": f"/static/previews/{tid}_B.png",
+                    "source": "disk-preview",
+                }
         if tile is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -390,15 +521,15 @@ def _resolve_tile_entry(request: ComparisonRequest) -> dict[str, Any]:
         return tile
 
     pair_key = (request.scene_a_id.strip(), request.scene_b_id.strip())  # type: ignore[union-attr]
-    for stac_tile in _STAC_TILES.values():
-        if (stac_tile["scene_a_id"], stac_tile["scene_b_id"]) == pair_key:
-            return stac_tile
+    for catalog in (_INDEXED_TILES.values(), _STAC_TILES.values()):
+        for entry in catalog:
+            if (entry["scene_a_id"], entry["scene_b_id"]) == pair_key:
+                return entry
 
     tile = _TILE_BY_PAIR.get(pair_key)
-    if tile is None and pair_key[0] in _TILE_BY_ID and pair_key[1] in _TILE_BY_ID:
-        tile = _TILE_BY_ID[pair_key[0]]
-    if tile is None and pair_key[0] in _STAC_TILES and pair_key[1] in _STAC_TILES:
-        tile = _STAC_TILES[pair_key[0]]
+    for lookup in (_INDEXED_TILES, _STAC_TILES, _TILE_BY_ID):
+        if tile is None and pair_key[0] in lookup and pair_key[1] in lookup:
+            tile = lookup[pair_key[0]]
     if tile is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -414,27 +545,63 @@ def _run_search_pipeline(request: SearchRequest) -> list[SearchResult]:
     )
     if callable(search_fn):
         try:
-            return list(search_fn(request))
-        except NotImplementedError:
+            sig = inspect.signature(search_fn)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if len(params) == 1 and "request" in params and not has_var_kw:
+                raw = search_fn(request)
+            elif "query" in params or has_var_kw:
+                candidate_kwargs = {
+                    "query": request.query,
+                    "bbox": request.bbox,
+                    "date_from": request.date_from,
+                    "date_to": request.date_to,
+                    "top_k": request.top_k,
+                }
+                call_kwargs = (
+                    candidate_kwargs
+                    if has_var_kw
+                    else {k: v for k, v in candidate_kwargs.items() if k in params}
+                )
+                raw = search_fn(**call_kwargs)
+            else:
+                raw = search_fn(request)
+            return [_normalize_search_result(item) for item in raw]
+        except (NotImplementedError, FileNotFoundError):
             pass
     return _mock_search(request)
 
 
 def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
-    """Orchestrate alignment check, change inference, and GeoJSON export with fallbacks."""
+    """Orchestrate CRS check, alignment check, change inference, and GeoJSON export."""
     tile = _resolve_tile_entry(request)
-    is_stac = tile.get("source") == "earth-search-stac"
-    if is_stac:
+    is_mock_seed = tile["tile_id"] in _TILE_BY_ID
+    if not is_mock_seed:
         before_url = tile["before_image_url"]
         after_url = tile["after_image_url"]
     else:
         before_url, after_url = _ensure_mock_tile_previews(tile)
 
-    t1_path = PREVIEWS_DIR / f"{tile['tile_id']}_A.png"
-    t2_path = PREVIEWS_DIR / f"{tile['tile_id']}_B.png"
+    t1_path = Path(tile["before_path"]) if tile.get("before_path") else PREVIEWS_DIR / f"{tile['tile_id']}_A.png"
+    t2_path = Path(tile["after_path"]) if tile.get("after_path") else PREVIEWS_DIR / f"{tile['tile_id']}_B.png"
 
     try:
-        reg_error = float(geo_ops.compute_registration_error(t1_path, t2_path))
+        crs_ok = geo_ops.check_crs_match(t1_path, t2_path)
+        if crs_ok is False:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="CRS mismatch between Before and After imagery.",
+            )
+    except NotImplementedError:
+        pass
+
+    try:
+        raw_reg = geo_ops.compute_registration_error(t1_path, t2_path)
+        reg_error = (
+            float(raw_reg["registration_error_px"])
+            if isinstance(raw_reg, dict)
+            else float(raw_reg)
+        )
     except NotImplementedError:
         reg_error = float(tile["registration_error_px"])
 
@@ -461,10 +628,14 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
                 if isinstance(prediction, dict) and "confidence" in prediction
                 else float(tile.get("confidence", 0.0))
             )
-            pixel_area = _estimate_pixel_area_sqm(tile["bbox"], size=mask_array.shape[0])
+            h, w = mask_array.shape[:2]
+            pixel_area = _estimate_pixel_area_sqm(tile["bbox"], size=w)
             changed_area_sqm = round(float(np.sum(mask_array > 0)) * pixel_area, 2)
+            affine_transform = rasterio_from_bounds(*tile["bbox"], width=w, height=h)
             try:
-                mask_geojson = geo_ops.mask_to_geojson(mask_array, transform=None, crs="EPSG:4326")
+                mask_geojson = geo_ops.mask_to_geojson(
+                    mask_array, transform=affine_transform, crs="EPSG:4326"
+                )
             except NotImplementedError:
                 mask_geojson = _mask_array_to_geojson(mask_array, tile["bbox"], pred_confidence, tile["tile_id"])
             mask_url = _save_binary_mask_png(mask_array, comparison_id)
@@ -481,7 +652,7 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
         except (NotImplementedError, FileNotFoundError):
             pass
 
-    if is_stac:
+    if not is_mock_seed:
         mask_array, pred_confidence = _fallback_rgb_change_mask(t1_path, t2_path, request.threshold)
         pixel_area = _estimate_pixel_area_sqm(tile["bbox"], size=mask_array.shape[0])
         changed_area_sqm = round(float(np.sum(mask_array > 0)) * pixel_area, 2)
@@ -532,12 +703,19 @@ app.mount("/static", StaticFiles(directory=str(DATA_DIR)), name="static")
 @app.get("/api/v1/health", response_model=HealthResponse)
 def health_check() -> HealthResponse:
     """Return service health, model availability flags, and indexed tile count."""
+    has_faiss = FAISS_INDEX_PATH.exists() or any(DATA_DIR.rglob("*.faiss"))
     searchable_count = sum(1 for entry in _MOCK_CATALOG if entry["searchable"]) + len(_STAC_TILES)
+    count_fn = getattr(search_service, "get_indexed_count", None)
+    if callable(count_fn):
+        try:
+            searchable_count = int(count_fn())
+        except NotImplementedError:
+            pass
     return HealthResponse(
         status="ok",
         models={
             "siamese_unet": WEIGHTS_PATH.exists(),
-            "remote_clip": FAISS_INDEX_PATH.exists(),
+            "remote_clip": has_faiss,
         },
         indexed_tiles_count=searchable_count,
     )
