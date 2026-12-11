@@ -1,0 +1,151 @@
+/**
+ * Frontend domain types and temporary backend contract adapters.
+ *
+ * Backend contract references (see backend/app/schemas.py):
+ * - SearchRequest: { query: string, top_k?: number }
+ * - SearchResult: { tile_id: string, score: number, bbox: number[] | null, metadata: Record<string, unknown> }
+ * - ComparisonRequest: { t1_path: string, t2_path: string, threshold?: number }
+ * - ComparisonResponse: { geojson: Record<string, unknown>, changed_area_sq_m: number | null, metadata: Record<string, unknown> }
+ *
+ * Because Member 3's exact `metadata` keys are not finalized yet, frontend-specific
+ * metadata fields are typed explicitly below and isolated in services/api.ts adapters.
+ */
+
+export type DataSourceMode = 'mock' | 'live'
+
+export type WorkspaceViewMode = 'map' | 'swipe' | 'split'
+
+export type BasemapMode = 'satellite' | 'dark'
+
+/** Geographic bounding box in [minLon, minLat, maxLon, maxLat] (WGS84 / EPSG:4326). */
+export type BoundingBox = [number, number, number, number]
+
+/** Leaflet LatLngBoundsTuple: [[south, west], [north, east]]. */
+export type LeafletBoundsTuple = [[number, number], [number, number]]
+
+// ---------------------------------------------------------------------------
+// Raw Backend Schemas (matching backend/app/schemas.py)
+// ---------------------------------------------------------------------------
+
+export interface BackendSearchRequest {
+  query: string
+  top_k?: number
+}
+
+export interface BackendSearchResult {
+  tile_id: string
+  score: number
+  bbox: number[] | null
+  metadata: Record<string, unknown>
+}
+
+export interface BackendComparisonRequest {
+  t1_path: string
+  t2_path: string
+  threshold?: number
+}
+
+export interface BackendComparisonResponse {
+  geojson: Record<string, unknown>
+  changed_area_sq_m: number | null
+  metadata: Record<string, unknown>
+}
+
+export interface BackendHealthResponse {
+  status: string
+}
+
+// ---------------------------------------------------------------------------
+// Frontend Domain Types (Mock-Ready & Adapter-Isolated)
+// ---------------------------------------------------------------------------
+
+/**
+ * Normalized satellite scene item used across SearchPanel, MapViewport, and SwipeCompare.
+ * Fields beyond tile_id/score/bbox are temporarily mocked until backend metadata is finalized.
+ */
+export interface SatelliteScene {
+  id: string
+  /** Pair/location group key used in mock mode to link multi-temporal scenes over the same footprint. */
+  locationKey: string
+  locationName: string
+  sensor: string
+  acquisitionDate: string // ISO YYYY-MM-DD
+  cloudCoverPct: number | null
+  similarityScore: number // 0..1
+  bbox: BoundingBox | null
+  /** Path or URI passed to POST /api/v1/comparisons as t1_path / t2_path. */
+  rasterPath: string
+  /** Displayable web image URL or data URI for thumbnails, ImageOverlay, and SwipeCompare. */
+  imageUrl: string | null
+  thumbnailUrl: string | null
+  crs: string | null
+  tags: string[]
+  isMock: boolean
+}
+
+export interface SearchFilters {
+  query: string
+  startDate: string
+  endDate: string
+  aoiEnabled: boolean
+  aoiBbox: BoundingBox
+  topK: number
+}
+
+export interface ChangeRegionProperties {
+  regionId: string
+  classification: string | null
+  confidence: number | null
+  areaSqM: number | null
+  beforePreviewUrl: string | null
+  afterPreviewUrl: string | null
+  maskPreviewUrl: string | null
+  notes?: string | null
+}
+
+export type GeoJsonGeometry =
+  | {
+      type: 'Polygon'
+      coordinates: number[][][]
+    }
+  | {
+      type: 'MultiPolygon'
+      coordinates: number[][][][]
+    }
+
+export interface ChangeFeature {
+  type: 'Feature'
+  id?: string | number
+  geometry: GeoJsonGeometry
+  properties: ChangeRegionProperties
+}
+
+export interface ChangeFeatureCollection {
+  type: 'FeatureCollection'
+  features: ChangeFeature[]
+}
+
+export interface ComparisonAnalysis {
+  id: string
+  t1SceneId: string
+  t2SceneId: string
+  t1Date: string | null
+  t2Date: string | null
+  t1ImageUrl: string | null
+  t2ImageUrl: string | null
+  maskOverlayUrl: string | null
+  bounds: BoundingBox | null
+  changedAreaSqM: number | null
+  registrationErrorPx: number | null
+  confidenceScore: number | null
+  crsMatch: boolean | null
+  thresholdUsed: number
+  geojson: ChangeFeatureCollection | null
+  geojsonWarning: string | null
+  isMock: boolean
+}
+
+export interface ApiRequestState {
+  loading: boolean
+  error: string | null
+}
