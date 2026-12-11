@@ -1,9 +1,9 @@
 # Team Coordination Board (Maintained by Member 1)
 
 **Last Updated:** 2026-12-12  
-**Baseline `origin/main`:** `69c33c9` (Member 2 `feat/search-geo` & Member 3 `handoffs/member3.md` merged)  
+**Baseline `origin/main`:** `5d124e6` (includes Member 3's vegetation/infra analysis, 1-click tile selection, and 1–10 km tile range)  
 **Open PRs:** None (`0` open)  
-**GitHub Coordination Issue:** `#5` (`TS_sat Integration Coordination Board`, open, `5` comments)
+**GitHub Coordination Issue:** `#5` (`TS_sat Integration Coordination Board`, open)
 
 ---
 
@@ -11,19 +11,29 @@
 
 | Workstream | Owner | Status | Latest Verified Result |
 | :--- | :--- | :--- | :--- |
-| **10 m Change Detection** | Member 1 (`feat/oscd-sentinel2`) | **Merged & Verified** | 10 m OSCD-adapted `weights/siamese_unet.pth` (`57,722,221` bytes); `ml/tests`: **10/10 OK** (`36.230s`). |
-| **Search & Geo Ops** | Member 2 (`feat/search-geo`) | **Merged & Verified** | Fixed `_find_weights()` in `tests/test_search_index.py`; built `data/tiles.faiss` (`300` entries) + `RemoteCLIP-ViT-B-32.pt`. `tests/`: **6/6 passed** on Member 2's laptop (**4 passed, 2 skipped** locally without `RemoteCLIP-ViT-B-32.pt`). |
-| **Backend API & STAC** | Member 3 (`feat/backend-api` / `main`) | **Merged; 1 path fix + weights drop left** | `backend/tests`: **5/5 OK** (`1.719s`); `FAISS_INDEX_PATH` aligned to `tiles.faiss`; live STAC probe + `Pick Tile` mode working. |
+| **10 m Binary Change Detection** | Member 1 (`feat/oscd-sentinel2`) | **Merged & Verified** | 10 m OSCD-adapted `weights/siamese_unet.pth` (`57,722,221` bytes); `ml/tests`: **10/10 OK** (`37.991s`). |
+| **SECOND Semantic Change Detection** | Member 1 (`feat/oscd-sentinel2`) | **Trained & Verified Locally** | `weights/second_siamese_unet.pth` (`70,668,695` bytes, warm-started from OSCD `siamese_unet.pth`): Val `SCD=0.4215`, `F1=0.7151`, `Sem_mIoU=0.3637` (tuned threshold `0.35`); Test `SCD=0.3842`, `F1=0.6894`. Live Sentinel-2 pair (`2.717s` CPU): `6,995` changed px, `0.7836` confidence, semantic transitions active. |
+| **Search & Geo Ops** | Member 2 (`feat/search-geo`) | **Merged & Verified** | `data/tiles.faiss` (`300` entries) + `data/tiles_meta.json` verified locally (`/api/v1/health` reports `remote_clip: true`, `indexed_tiles_count: 300`). |
+| **Backend API & Frontend** | Member 3 (`main`) | **Merged & Verified** | `backend/tests`: **7/7 OK** (`2.012s`). Ready to optionally wire `weights/second_siamese_unet.pth` via `ml.infer_cd.predict_change_detailed()`. |
 
 ---
 
-## Remaining Integration Items
+## SECOND Semantic Model Integration Contract (For Member 3)
 
-### For Member 3 (`backend/app/services/search_service.py` & Weights)
-1. **Fix `PROJECT_ROOT` in `backend/app/services/search_service.py` (line 12):**
-   - Change `Path(__file__).resolve().parents[2]` (`backend/`) to `Path(__file__).resolve().parents[3]` (repo root) so `search_service.get_indexed_count()` reads `data/tiles.faiss` instead of `backend/data/tiles.faiss` and `/api/v1/health` reports the real `indexed_tiles_count`.
-2. **Swap `weights/siamese_unet.pth`:**
-   - Replace the old LEVIR-CD checkpoint (`57,724,717` bytes) with the 10 m OSCD-adapted `weights/siamese_unet.pth` (`57,722,221` bytes) from Google Drive.
+- **Weights file (distributed directly / Drive, gitignored):** `weights/second_siamese_unet.pth` (`70,668,695` bytes)
+- **Inference call (`ml/infer_cd.py`):**
+  ```python
+  from ml.infer_cd import predict_change_detailed
 
-### For Member 2 (`data/tiles.faiss` & `data/tiles_meta.json`)
-1. Share `data/tiles.faiss` and `data/tiles_meta.json` via Drive/release (alongside `RemoteCLIP-ViT-B-32.pt` or `ml.search_index.ensure_weights`) so Member 1 & Member 3 have the `300`-entry semantic search index locally for the demo.
+  out = predict_change_detailed(
+      img_a_path=t1_path,
+      img_b_path=t2_path,
+      weights_path="weights/second_siamese_unet.pth",
+  )
+  # Includes all predict_change() keys ("binary_mask", "prob_map", "confidence")
+  # PLUS:
+  # - out["transitions"]: dict[str, int]  (e.g. {"non_veg_ground -> building": 1700, "low_vegetation -> building": 429, ...})
+  # - out["semantic_from"]: np.ndarray (H, W) uint8
+  # - out["semantic_to"]: np.ndarray (H, W) uint8
+  ```
+- **Note:** Keep `weights/siamese_unet.pth` as the default binary 10 m change detector, and use `weights/second_siamese_unet.pth` when present (e.g. optional `transitions` field in `ComparisonResponse` / InspectorPanel).
