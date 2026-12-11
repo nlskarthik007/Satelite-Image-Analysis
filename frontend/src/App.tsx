@@ -1,17 +1,14 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Columns2,
-  Database,
   Layers,
   Map as MapIcon,
-  Radio,
   SplitSquareHorizontal,
 } from 'lucide-react'
 import { InspectorPanel } from './components/InspectorPanel'
 import { MapViewport } from './components/MapViewport'
 import { SearchPanel } from './components/SearchPanel'
 import { SwipeCompare } from './components/SwipeCompare'
-import { buildMockComparison, DEFAULT_AOI_BBOX, MOCK_SCENES } from './data/mockData'
 import {
   checkBackendHealth,
   formatApiError,
@@ -22,13 +19,14 @@ import {
 import type {
   BoundingBox,
   ComparisonAnalysis,
-  DataSourceMode,
   LeafletBoundsTuple,
   SatelliteScene,
   SearchFilters,
   WorkspaceViewMode,
 } from './types'
 import { getGeometryBounds } from './utils/geo'
+
+const DEFAULT_AOI_BBOX: BoundingBox = [77.55, 12.92, 77.65, 13.02]
 
 const INITIAL_FILTERS: SearchFilters = {
   query: '',
@@ -40,7 +38,6 @@ const INITIAL_FILTERS: SearchFilters = {
 }
 
 export function App() {
-  const [dataMode, setDataMode] = useState<DataSourceMode>('mock')
   const [backendStatus, setBackendStatus] = useState<{
     checked: boolean
     ok: boolean
@@ -48,65 +45,43 @@ export function App() {
   }>({
     checked: false,
     ok: false,
-    message: 'Mock mode active',
+    message: `Connecting to ${getApiBaseUrl()}...`,
   })
 
-  const [viewMode, setViewMode] = useState<WorkspaceViewMode>('split')
+  const [viewMode, setViewMode] = useState<WorkspaceViewMode>('map')
   const [filters, setFilters] = useState<SearchFilters>(INITIAL_FILTERS)
-  const [scenes, setScenes] = useState<SatelliteScene[]>(() => MOCK_SCENES)
+  const [scenes, setScenes] = useState<SatelliteScene[]>([])
   const [searchLoading, setSearchLoading] = useState<boolean>(false)
   const [searchError, setSearchError] = useState<string | null>(null)
 
-  const [selectedScene, setSelectedScene] = useState<SatelliteScene | null>(MOCK_SCENES[1] ?? null)
-  const [t1Scene, setT1Scene] = useState<SatelliteScene | null>(MOCK_SCENES[0] ?? null)
-  const [t2Scene, setT2Scene] = useState<SatelliteScene | null>(MOCK_SCENES[1] ?? null)
+  const [selectedScene, setSelectedScene] = useState<SatelliteScene | null>(null)
+  const [t1Scene, setT1Scene] = useState<SatelliteScene | null>(null)
+  const [t2Scene, setT2Scene] = useState<SatelliteScene | null>(null)
 
-  const [comparison, setComparison] = useState<ComparisonAnalysis | null>(() =>
-    MOCK_SCENES[0] && MOCK_SCENES[1]
-      ? buildMockComparison(MOCK_SCENES[0], MOCK_SCENES[1], 0.5)
-      : null,
-  )
+  const [comparison, setComparison] = useState<ComparisonAnalysis | null>(null)
   const [comparisonLoading, setComparisonLoading] = useState<boolean>(false)
   const [comparisonError, setComparisonError] = useState<string | null>(null)
 
   const [confidenceThreshold, setConfidenceThreshold] = useState<number>(0.5)
   const [showGeoJsonOverlay, setShowGeoJsonOverlay] = useState<boolean>(true)
   const [geoJsonOpacity, setGeoJsonOpacity] = useState<number>(0.75)
-  const [selectedRegionId, setSelectedRegionId] = useState<string | null>('CHG-BLR-01')
+  const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null)
 
   const [fitRequestToken, setFitRequestToken] = useState<number>(0)
   const [focusBoundsOverride, setFocusBoundsOverride] = useState<LeafletBoundsTuple | null>(null)
   const currentMapBboxRef = useRef<BoundingBox | null>(null)
   const [hasMapBounds, setHasMapBounds] = useState<boolean>(false)
 
-  const executeSearch = useCallback(
-    async (activeFilters: SearchFilters, activeMode: DataSourceMode) => {
-      setSearchLoading(true)
-      setSearchError(null)
-      try {
-        const result = await searchScenes(activeFilters, activeMode)
-        setScenes(result)
-      } catch (err) {
-        setSearchError(formatApiError(err))
-        setScenes([])
-      } finally {
-        setSearchLoading(false)
-      }
-    },
-    [],
-  )
-
   const executeComparison = useCallback(
     async (
       beforeScene: SatelliteScene,
       afterScene: SatelliteScene,
       threshold: number,
-      activeMode: DataSourceMode,
     ) => {
       setComparisonLoading(true)
       setComparisonError(null)
       try {
-        const analysis = await runComparison(beforeScene, afterScene, threshold, activeMode)
+        const analysis = await runComparison(beforeScene, afterScene, threshold)
         setComparison(analysis)
         const firstRegion =
           analysis.geojson?.features.find(
@@ -126,38 +101,72 @@ export function App() {
     [],
   )
 
-  const handleModeSwitch = async (nextMode: DataSourceMode) => {
-    setDataMode(nextMode)
-    if (nextMode === 'live') {
+  const executeSearch = useCallback(
+    async (activeFilters: SearchFilters): Promise<SatelliteScene[]> => {
+      setSearchLoading(true)
+      setSearchError(null)
+      try {
+        const result = await searchScenes(activeFilters)
+        setScenes(result)
+        return result
+      } catch (err) {
+        setSearchError(formatApiError(err))
+        setScenes([])
+        return []
+      } finally {
+        setSearchLoading(false)
+      }
+    },
+    [],
+  )
+
+  useEffect(() => {
+    let active = true
+    const initLiveWorkbench = async () => {
       const health = await checkBackendHealth()
+      if (!active) return
       setBackendStatus({
         checked: true,
         ok: health.ok,
-        message: health.ok ? `Connected (${getApiBaseUrl()})` : health.statusText,
+        message: health.ok ? `Connected to ${getApiBaseUrl()}` : health.statusText,
       })
-      void executeSearch(filters, 'live')
-    } else {
-      setBackendStatus({
-        checked: false,
-        ok: false,
-        message: 'Mock mode active',
-      })
-      setSearchError(null)
-      setComparisonError(null)
-      void executeSearch(filters, 'mock')
-      if (t1Scene && t2Scene) {
-        void executeComparison(t1Scene, t2Scene, confidenceThreshold, 'mock')
+
+      const initialScenes = await executeSearch(INITIAL_FILTERS)
+      if (!active || initialScenes.length === 0) return
+
+      const counts = new Map<string, SatelliteScene[]>()
+      for (const s of initialScenes) {
+        const list = counts.get(s.locationKey) ?? []
+        list.push(s)
+        counts.set(s.locationKey, list)
+      }
+      const pairedGroup = Array.from(counts.values()).find((group) => group.length >= 2)
+      const before = pairedGroup ? pairedGroup[0] : initialScenes[0]
+      const after = pairedGroup
+        ? pairedGroup[pairedGroup.length - 1]
+        : initialScenes[1] ?? initialScenes[0]
+
+      setSelectedScene(after)
+      setT1Scene(before)
+      setT2Scene(after)
+      if (before && after && before.id !== after.id) {
+        void executeComparison(before, after, 0.5)
       }
     }
-  }
+
+    void initLiveWorkbench()
+    return () => {
+      active = false
+    }
+  }, [executeComparison, executeSearch])
 
   const handleSearch = (overrideFilters?: SearchFilters) => {
-    void executeSearch(overrideFilters ?? filters, dataMode)
+    void executeSearch(overrideFilters ?? filters)
   }
 
   const handleResetFilters = () => {
     setFilters(INITIAL_FILTERS)
-    void executeSearch(INITIAL_FILTERS, dataMode)
+    void executeSearch(INITIAL_FILTERS)
   }
 
   const handleSelectScene = (scene: SatelliteScene) => {
@@ -165,7 +174,6 @@ export function App() {
     setFocusBoundsOverride(null)
     setFitRequestToken((n) => n + 1)
 
-    // In mock mode, if user selects a scene from a different site, auto-pair its site dates for smooth exploration.
     const alreadyInActiveSite =
       t1Scene?.locationKey === scene.locationKey || t2Scene?.locationKey === scene.locationKey
     if (!alreadyInActiveSite) {
@@ -177,7 +185,7 @@ export function App() {
         const after = sameSite[sameSite.length - 1]
         setT1Scene(before)
         setT2Scene(after)
-        void executeComparison(before, after, confidenceThreshold, dataMode)
+        void executeComparison(before, after, confidenceThreshold)
       }
     }
   }
@@ -186,7 +194,7 @@ export function App() {
     setT1Scene(scene)
     setSelectedScene(scene)
     if (t2Scene && t2Scene.id !== scene.id) {
-      void executeComparison(scene, t2Scene, confidenceThreshold, dataMode)
+      void executeComparison(scene, t2Scene, confidenceThreshold)
     }
   }
 
@@ -194,7 +202,7 @@ export function App() {
     setT2Scene(scene)
     setSelectedScene(scene)
     if (t1Scene && t1Scene.id !== scene.id) {
-      void executeComparison(t1Scene, scene, confidenceThreshold, dataMode)
+      void executeComparison(t1Scene, scene, confidenceThreshold)
     }
   }
 
@@ -204,12 +212,12 @@ export function App() {
     const nextT2 = t1Scene
     setT1Scene(nextT1)
     setT2Scene(nextT2)
-    void executeComparison(nextT1, nextT2, confidenceThreshold, dataMode)
+    void executeComparison(nextT1, nextT2, confidenceThreshold)
   }
 
   const handleRunComparison = () => {
     if (!t1Scene || !t2Scene || t1Scene.id === t2Scene.id) return
-    void executeComparison(t1Scene, t2Scene, confidenceThreshold, dataMode)
+    void executeComparison(t1Scene, t2Scene, confidenceThreshold)
   }
 
   const handleSelectRegion = (regionId: string | null) => {
@@ -241,7 +249,7 @@ export function App() {
       aoiBbox: currentMapBboxRef.current,
     }
     setFilters(next)
-    void executeSearch(next, dataMode)
+    void executeSearch(next)
   }
 
   const handleRequestFitBounds = () => {
@@ -254,37 +262,53 @@ export function App() {
       beforeUrl: comparison?.t1ImageUrl ?? t1Scene?.imageUrl ?? null,
       afterUrl: comparison?.t2ImageUrl ?? t2Scene?.imageUrl ?? null,
       maskOverlayUrl: comparison?.maskOverlayUrl ?? null,
-      beforeLabel: t1Scene ? `Before • ${t1Scene.acquisitionDate}` : 'Before (T1)',
-      afterLabel: t2Scene ? `After • ${t2Scene.acquisitionDate}` : 'After (T2)',
+      beforeLabel: t1Scene ? `Before • ${t1Scene.acquisitionDate}` : 'Before',
+      afterLabel: t2Scene ? `After • ${t2Scene.acquisitionDate}` : 'After',
       beforeId: t1Scene?.id,
       afterId: t2Scene?.id,
     }),
     [comparison, t1Scene, t2Scene],
   )
 
+  const statusLabel = !backendStatus.checked
+    ? 'Connecting...'
+    : backendStatus.ok
+      ? 'Service Ready'
+      : 'Service Offline'
+
   return (
     <div className="flex min-h-screen w-full flex-col bg-slate-950 text-slate-100 lg:h-screen lg:overflow-hidden">
       {/* Top Workstation Header */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-800/90 bg-slate-950 px-3.5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-cyan-500/40 bg-cyan-500/10">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-800/80 bg-slate-950 px-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-cyan-500/12 ring-1 ring-cyan-500/35">
             <Layers className="h-4 w-4 text-cyan-400" />
           </div>
           <div className="min-w-0">
-            <h1 className="truncate text-xs font-semibold tracking-tight text-slate-100 sm:text-sm">
+            <h1 className="truncate text-sm font-semibold tracking-tight text-slate-100">
               Satellite Image Search &amp; Change Analysis
             </h1>
+            <p className="hidden truncate text-[11px] text-slate-400 sm:block">
+              Search satellite scenes, compare dates, and inspect detected changes
+            </p>
           </div>
         </div>
 
         {/* Center Workspace View Mode Switcher */}
-        <div className="hidden items-center gap-1 rounded border border-slate-800 bg-slate-900 p-0.5 sm:flex">
+        <div
+          className="hidden items-center gap-1 rounded-lg bg-slate-900 p-1 ring-1 ring-slate-800 sm:flex"
+          role="tablist"
+          aria-label="Workspace view mode"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={viewMode === 'map'}
             onClick={() => setViewMode('map')}
-            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
+            title="Full interactive map with imagery and change overlays"
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
               viewMode === 'map'
-                ? 'bg-slate-800 text-cyan-300'
+                ? 'bg-slate-800 text-cyan-300 shadow-xs'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -293,89 +317,68 @@ export function App() {
           </button>
           <button
             type="button"
-            onClick={() => setViewMode('split')}
-            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
-              viewMode === 'split'
-                ? 'bg-slate-800 text-cyan-300'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Columns2 className="h-3.5 w-3.5" />
-            Split View
-          </button>
-          <button
-            type="button"
+            role="tab"
+            aria-selected={viewMode === 'swipe'}
             onClick={() => setViewMode('swipe')}
-            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
+            title="Compare Before and After images with a draggable divider"
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
               viewMode === 'swipe'
-                ? 'bg-slate-800 text-cyan-300'
+                ? 'bg-slate-800 text-cyan-300 shadow-xs'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             <SplitSquareHorizontal className="h-3.5 w-3.5" />
             Swipe Compare
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'split'}
+            onClick={() => setViewMode('split')}
+            title="View the interactive map and swipe comparison side by side"
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              viewMode === 'split'
+                ? 'bg-slate-800 text-cyan-300 shadow-xs'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Columns2 className="h-3.5 w-3.5" />
+            Side-by-Side
+          </button>
         </div>
 
-        {/* Data Source Mode Switch (Mock vs Live FastAPI) */}
-        <div className="flex items-center gap-2">
-          <div
-            className="hidden items-center gap-1.5 font-mono text-[10px] text-slate-400 xl:flex"
-            title={backendStatus.message}
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                dataMode === 'mock'
-                  ? 'bg-amber-400'
-                  : backendStatus.ok
-                    ? 'bg-emerald-400'
-                    : 'bg-rose-400'
-              }`}
-            />
-            <span className="max-w-[180px] truncate">{backendStatus.message}</span>
-          </div>
-
-          <div className="flex overflow-hidden rounded border border-slate-700 bg-slate-900 p-0.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => void handleModeSwitch('mock')}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
-                dataMode === 'mock'
-                  ? 'bg-amber-500/20 text-amber-300'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Database className="h-3 w-3" />
-              Mock
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleModeSwitch('live')}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
-                dataMode === 'live'
-                  ? 'bg-emerald-500/20 text-emerald-300'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Radio className="h-3 w-3" />
-              Live API
-            </button>
-          </div>
+        {/* Clean Service Status Pill */}
+        <div
+          className="flex items-center gap-2 rounded-full bg-slate-900/90 px-3 py-1.5 text-xs text-slate-300 ring-1 ring-slate-800"
+          title={backendStatus.message}
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${
+              !backendStatus.checked
+                ? 'bg-amber-400'
+                : backendStatus.ok
+                  ? 'bg-emerald-400'
+                  : 'bg-rose-400'
+            }`}
+          />
+          <span className="font-medium">{statusLabel}</span>
         </div>
       </header>
 
       {/* Mobile View Mode Bar */}
-      <div className="flex items-center justify-center gap-1 border-b border-slate-800 bg-slate-900/70 p-1.5 sm:hidden">
-        {(['map', 'split', 'swipe'] as const).map((mode) => (
+      <div className="flex items-center justify-center gap-1 border-b border-slate-800 bg-slate-900/60 p-2 sm:hidden">
+        {(['map', 'swipe', 'split'] as const).map((mode) => (
           <button
             key={mode}
             type="button"
             onClick={() => setViewMode(mode)}
-            className={`rounded px-3 py-1 text-xs font-medium capitalize ${
-              viewMode === mode ? 'bg-slate-800 text-cyan-300' : 'text-slate-400'
+            className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+              viewMode === mode
+                ? 'bg-slate-800 text-cyan-300'
+                : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            {mode === 'split' ? 'Split View' : mode === 'swipe' ? 'Swipe' : 'Map'}
+            {mode === 'map' ? 'Map' : mode === 'swipe' ? 'Swipe Compare' : 'Side-by-Side'}
           </button>
         ))}
       </div>
@@ -439,8 +442,8 @@ export function App() {
           )}
 
           {viewMode === 'split' && (
-            <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[1.25fr_1fr] xl:grid-cols-[1.35fr_1fr] xl:grid-rows-1">
-              <div className="min-h-[260px] min-w-0 border-b border-slate-800 xl:border-r xl:border-b-0">
+            <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[1.3fr_1fr] xl:grid-cols-[1.4fr_1fr] xl:grid-rows-1">
+              <div className="min-h-[260px] min-w-0 border-b border-slate-800/80 xl:border-r xl:border-b-0">
                 <MapViewport
                   scenes={scenes}
                   selectedScene={selectedScene}
@@ -473,12 +476,15 @@ export function App() {
         {/* Right Sidebar: InspectorPanel */}
         <InspectorPanel
           comparison={comparison}
+          t1Scene={t1Scene}
+          t2Scene={t2Scene}
           loading={comparisonLoading}
           error={comparisonError}
           confidenceThreshold={confidenceThreshold}
           selectedRegionId={selectedRegionId}
           onThresholdChange={setConfidenceThreshold}
           onSelectRegion={handleSelectRegion}
+          onRetryComparison={handleRunComparison}
         />
       </div>
     </div>

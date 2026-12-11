@@ -112,3 +112,42 @@ class ComparisonResponse(BaseModel):
     after_image_url: str
     mask_image_url: str
     change_geojson: dict[str, Any]
+
+
+class TileFetchRequest(BaseModel):
+    """Request payload for fetching a real Sentinel-2 Before/After pair via STAC API."""
+
+    bbox: list[float] = Field(
+        default=[77.58, 12.96, 77.60, 12.98],
+        description="[min_lon, min_lat, max_lon, max_lat] bounding box (EPSG:4326).",
+    )
+    date_from: str = Field(default="2024-01-01", description="Start date (YYYY-MM-DD).")
+    date_to: str = Field(default="2024-12-31", description="End date (YYYY-MM-DD).")
+    max_cloud_cover: float = Field(default=20.0, ge=0.0, le=100.0)
+    tile_id: str | None = Field(default=None, description="Optional custom tile identifier.")
+
+    @field_validator("bbox")
+    @classmethod
+    def validate_fetch_bbox(cls, value: list[float]) -> list[float]:
+        """Validate [min_lon, min_lat, max_lon, max_lat] bounds."""
+        if len(value) != 4:
+            raise ValueError("bbox must contain exactly 4 coordinates: [min_lon, min_lat, max_lon, max_lat].")
+        min_lon, min_lat, max_lon, max_lat = value
+        if min_lon >= max_lon or min_lat >= max_lat:
+            raise ValueError("bbox requires min_lon < max_lon and min_lat < max_lat.")
+        return value
+
+
+class TileFetchResponse(BaseModel):
+    """Response payload for a fetched STAC satellite tile pair."""
+
+    tile_id: str
+    scene_a_id: str
+    scene_b_id: str
+    acquisition_date_a: str
+    acquisition_date_b: str
+    cloud_cover: float
+    bbox: list[float]
+    before_image_url: str
+    after_image_url: str
+    source: str = "earth-search-stac"

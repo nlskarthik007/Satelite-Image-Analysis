@@ -1,34 +1,37 @@
 import { useMemo, useState } from 'react'
 import {
-  Activity,
   AlertCircle,
   CheckCircle2,
-  Crosshair,
+  HelpCircle,
   ImageOff,
   Loader2,
-  Ruler,
-  ScanSearch,
+  MapPin,
   SlidersHorizontal,
 } from 'lucide-react'
-import type { ChangeFeature, ComparisonAnalysis } from '../types'
+import type { ChangeFeature, ComparisonAnalysis, SatelliteScene } from '../types'
 import { formatAreaSqM } from '../utils/geo'
 
 interface InspectorPanelProps {
   comparison: ComparisonAnalysis | null
+  t1Scene: SatelliteScene | null
+  t2Scene: SatelliteScene | null
   loading: boolean
   error: string | null
   confidenceThreshold: number
   selectedRegionId: string | null
   onThresholdChange: (nextThreshold: number) => void
   onSelectRegion: (regionId: string | null) => void
+  onRetryComparison?: () => void
 }
 
 function PreviewCard({
   label,
+  sublabel,
   url,
   accentClass,
 }: {
   label: string
+  sublabel?: string | null
   url: string | null
   accentClass: string
 }) {
@@ -36,9 +39,10 @@ function PreviewCard({
   const failed = Boolean(url && failedUrl === url)
 
   return (
-    <div className="overflow-hidden rounded border border-slate-800 bg-slate-950">
-      <div className={`border-b border-slate-800/80 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${accentClass}`}>
-        {label}
+    <div className="overflow-hidden rounded-lg bg-slate-950 ring-1 ring-slate-800/80">
+      <div className="flex items-center justify-between border-b border-slate-800/70 px-2 py-1">
+        <span className={`text-[11px] font-semibold ${accentClass}`}>{label}</span>
+        {sublabel && <span className="text-[10px] text-slate-500">{sublabel}</span>}
       </div>
       {url && !failed ? (
         <img
@@ -49,22 +53,64 @@ function PreviewCard({
         />
       ) : (
         <div className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-1 bg-slate-950 text-slate-600">
-          <ImageOff className="h-3.5 w-3.5" />
-          <span className="text-[9px]">Unavailable</span>
+          <ImageOff className="h-4 w-4" />
+          <span className="text-[10px]">No preview</span>
         </div>
       )}
     </div>
   )
 }
 
+function describeAlignmentQuality(
+  regErrorPx: number | null | undefined,
+  crsMatch: boolean | null | undefined,
+): { label: string; detail: string; toneClass: string } {
+  if (crsMatch === false) {
+    return {
+      label: 'Projection mismatch',
+      detail: 'Coordinate systems differ between scenes',
+      toneClass: 'text-amber-300',
+    }
+  }
+  if (regErrorPx === null || regErrorPx === undefined) {
+    return {
+      label: 'Unavailable',
+      detail: 'Alignment metrics not reported',
+      toneClass: 'text-slate-400',
+    }
+  }
+  if (regErrorPx <= 0.75) {
+    return {
+      label: 'High accuracy',
+      detail: `${regErrorPx.toFixed(2)} px offset`,
+      toneClass: 'text-emerald-300',
+    }
+  }
+  if (regErrorPx <= 1.5) {
+    return {
+      label: 'Good alignment',
+      detail: `${regErrorPx.toFixed(2)} px offset`,
+      toneClass: 'text-cyan-300',
+    }
+  }
+  return {
+    label: 'Moderate offset',
+    detail: `${regErrorPx.toFixed(2)} px offset`,
+    toneClass: 'text-amber-300',
+  }
+}
+
 export function InspectorPanel({
   comparison,
+  t1Scene,
+  t2Scene,
   loading,
   error,
   confidenceThreshold,
   selectedRegionId,
   onThresholdChange,
   onSelectRegion,
+  onRetryComparison,
 }: InspectorPanelProps) {
   const allFeatures = useMemo<ChangeFeature[]>(
     () => comparison?.geojson?.features ?? [],
@@ -85,9 +131,7 @@ export function InspectorPanel({
     return allFeatures.find((f) => f.properties.regionId === selectedRegionId) ?? null
   }, [allFeatures, selectedRegionId])
 
-  // Compute threshold-aware area and confidence when features carry per-region metrics,
-  // falling back to comparison-level metrics without inventing values.
-  const displayedAreaSqM = useMemo<number | null>(() => {
+  const displayedTotalAreaSqM = useMemo<number | null>(() => {
     if (!comparison) return null
     const featureAreas = passingFeatures
       .map((f) => f.properties.areaSqM)
@@ -98,280 +142,301 @@ export function InspectorPanel({
     return comparison.changedAreaSqM
   }, [comparison, allFeatures.length, passingFeatures])
 
-  const displayedConfidence = useMemo<number | null>(() => {
-    if (!comparison) return null
-    const featureConfs = passingFeatures
-      .map((f) => f.properties.confidence)
-      .filter((c): c is number => c !== null)
-    if (passingFeatures.length > 0 && featureConfs.length > 0) {
-      return Number((featureConfs.reduce((s, c) => s + c, 0) / featureConfs.length).toFixed(2))
-    }
-    return comparison.confidenceScore
-  }, [comparison, passingFeatures])
+  const alignment = describeAlignmentQuality(
+    comparison?.registrationErrorPx,
+    comparison?.crsMatch,
+  )
+
+  const beforePreviewUrl =
+    selectedFeature?.properties.beforePreviewUrl ??
+    comparison?.t1ImageUrl ??
+    t1Scene?.imageUrl ??
+    null
+  const afterPreviewUrl =
+    selectedFeature?.properties.afterPreviewUrl ??
+    comparison?.t2ImageUrl ??
+    t2Scene?.imageUrl ??
+    null
+  const maskPreviewUrl =
+    selectedFeature?.properties.maskPreviewUrl ?? comparison?.maskOverlayUrl ?? null
+
+  const selectedConfPct =
+    selectedFeature?.properties.confidence !== null &&
+    selectedFeature?.properties.confidence !== undefined
+      ? Math.round(selectedFeature.properties.confidence * 100)
+      : null
 
   return (
-    <aside className="flex w-full shrink-0 flex-col border-t border-slate-800/90 bg-slate-900/75 lg:h-full lg:w-[312px] lg:border-t-0 lg:border-l">
-      {/* Panel Header */}
-      <div className="flex items-center justify-between border-b border-slate-800/90 px-3.5 py-2.5">
-        <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-slate-200 uppercase">
-          <SlidersHorizontal className="h-3.5 w-3.5 text-cyan-400" />
-          <h2>Change Inspector</h2>
-        </div>
-        {comparison?.isMock && (
-          <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[9px] text-slate-300">
-            MOCK DATA
-          </span>
-        )}
+    <aside className="flex w-full shrink-0 flex-col border-t border-slate-800/70 bg-slate-900/50 lg:h-full lg:w-[320px] lg:border-t-0 lg:border-l">
+      {/* Header */}
+      <div className="border-b border-slate-800/70 px-4 py-3">
+        <h2 className="text-sm font-semibold text-slate-100">Change Inspector</h2>
+        <p className="text-xs text-slate-400">
+          Review detected changes and filter by confidence
+        </p>
       </div>
 
-      {/* Scrollable Inspector Content */}
-      <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5">
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
         {loading && (
-          <div className="flex items-center gap-2 rounded border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-200">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
-            <span>Running change detection analysis...</span>
+          <div className="flex items-center gap-2.5 rounded-lg bg-cyan-500/10 px-3 py-2.5 text-xs text-cyan-200 ring-1 ring-cyan-500/30">
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-cyan-400" />
+            <span>Analyzing differences between selected dates...</span>
           </div>
         )}
 
         {error && (
-          <div className="rounded border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-200">
+          <div className="rounded-lg bg-rose-500/10 p-3 text-xs text-rose-200 ring-1 ring-rose-500/30">
             <div className="flex items-start gap-2">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-              <span>{error}</span>
+              <div className="space-y-2">
+                <p className="leading-relaxed">{error}</p>
+                {onRetryComparison && (
+                  <button
+                    type="button"
+                    onClick={onRetryComparison}
+                    className="rounded-md bg-rose-500/20 px-2.5 py-1 text-xs font-medium text-rose-200 transition-colors hover:bg-rose-500/30"
+                  >
+                    Retry comparison
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
 
-        {/* Summary Metrics Grid */}
-        <section>
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-              Analysis Metrics
-            </span>
-            {comparison?.crsMatch !== null && comparison?.crsMatch !== undefined && (
-              <span
-                className={`inline-flex items-center gap-1 font-mono text-[10px] ${
-                  comparison.crsMatch ? 'text-emerald-400' : 'text-amber-400'
-                }`}
-              >
-                <CheckCircle2 className="h-3 w-3" />
-                {comparison.crsMatch ? 'CRS Match' : 'CRS Mismatch'}
-              </span>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 gap-2">
-            <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-950/80 px-2.5 py-2">
-              <div className="flex items-center gap-2 text-xs text-slate-400">
-                <Ruler className="h-3.5 w-3.5 text-cyan-400" />
-                <span>Changed Area</span>
-              </div>
-              <span className="font-mono text-xs font-semibold text-slate-100">
-                {comparison ? formatAreaSqM(displayedAreaSqM) : '—'}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-950/80 px-2.5 py-2">
-              <div className="flex items-center gap-2 text-xs text-slate-400">
-                <Crosshair className="h-3.5 w-3.5 text-amber-400" />
-                <span>Registration Error</span>
-              </div>
-              <span className="font-mono text-xs font-semibold text-slate-100">
-                {comparison?.registrationErrorPx !== null &&
-                comparison?.registrationErrorPx !== undefined
-                  ? `${comparison.registrationErrorPx.toFixed(2)} px`
-                  : 'Unavailable'}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-950/80 px-2.5 py-2">
-              <div className="flex items-center gap-2 text-xs text-slate-400">
-                <Activity className="h-3.5 w-3.5 text-emerald-400" />
-                <span>Confidence Score</span>
-              </div>
-              <span className="font-mono text-xs font-semibold text-slate-100">
-                {displayedConfidence !== null
-                  ? `${displayedConfidence.toFixed(2)} (${Math.round(displayedConfidence * 100)}%)`
-                  : 'Unavailable'}
-              </span>
-            </div>
-          </div>
-        </section>
-
-        {/* Adjustable Confidence Threshold */}
-        <section className="rounded border border-slate-800 bg-slate-950/70 p-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <label
-              htmlFor="confidence-threshold-slider"
-              className="text-[11px] font-medium text-slate-300"
-            >
-              Confidence Threshold
-            </label>
-            <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-cyan-300">
-              {confidenceThreshold.toFixed(2)}
-            </span>
-          </div>
-          <input
-            id="confidence-threshold-slider"
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={confidenceThreshold}
-            onChange={(e) => onThresholdChange(Number(e.target.value))}
-            className="mt-2 w-full accent-cyan-400"
-          />
-          <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-slate-500">
-            <span>0.00 (All)</span>
-            <span>
-              {passingFeatures.length} / {allFeatures.length} regions pass
-            </span>
-            <span>1.00</span>
-          </div>
-        </section>
-
-        {/* Region Inspector */}
-        <section className="border-t border-slate-800/80 pt-3">
-          <div className="mb-2 flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-              <ScanSearch className="h-3.5 w-3.5 text-amber-400" />
-              <span>Region Inspector</span>
-            </div>
+        {/* SECTION 1: Selected Region */}
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold text-slate-200">Selected Region</h3>
             {selectedFeature && (
               <button
                 type="button"
                 onClick={() => onSelectRegion(null)}
-                className="text-[10px] text-slate-400 hover:text-slate-200"
+                className="text-xs text-slate-400 transition-colors hover:text-slate-200"
               >
-                Clear
+                Clear selection
               </button>
             )}
           </div>
 
           {!selectedFeature ? (
-            <div className="rounded border border-dashed border-slate-800 bg-slate-950/50 p-3 text-center text-[11px] text-slate-500">
-              Click a change polygon on the map or choose a region below to inspect its classification and imagery chips.
+            <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/40 p-4 text-center">
+              <MapPin className="mx-auto mb-1.5 h-4 w-4 text-slate-600" />
+              <p className="text-xs font-medium text-slate-300">No region selected</p>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                Click any highlighted polygon on the map or choose one below to inspect it.
+              </p>
             </div>
           ) : (
-            <div className="space-y-2.5 rounded border border-amber-500/35 bg-slate-950/90 p-2.5">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                <div>
-                  <div className="text-[9px] tracking-wider text-slate-500 uppercase">Region ID</div>
-                  <div className="font-mono text-xs font-semibold text-amber-300">
+            <div className="space-y-3 rounded-lg bg-slate-950/80 p-3 ring-1 ring-amber-500/35">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold text-slate-100">
+                    {selectedFeature.properties.classification ?? selectedFeature.properties.regionId}
+                  </div>
+                  <div className="font-mono text-[11px] text-amber-300">
                     {selectedFeature.properties.regionId}
                   </div>
                 </div>
-                <div className="text-right">
-                  <div className="text-[9px] tracking-wider text-slate-500 uppercase">Confidence</div>
-                  <div className="font-mono text-xs font-semibold text-slate-100">
-                    {selectedFeature.properties.confidence !== null
-                      ? `${Math.round(selectedFeature.properties.confidence * 100)}%`
-                      : 'Unavailable'}
-                  </div>
-                </div>
+                <span
+                  className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300"
+                  title="Model confidence that real ground change occurred here"
+                >
+                  {selectedConfPct !== null ? `Confidence: ${selectedConfPct}%` : 'Confidence N/A'}
+                </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 text-[11px]">
-                <div>
-                  <div className="text-[9px] tracking-wider text-slate-500 uppercase">
-                    Classification
-                  </div>
-                  <div className="mt-0.5 text-slate-200">
-                    {selectedFeature.properties.classification ?? 'Unclassified'}
-                  </div>
+              {selectedConfPct !== null && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full rounded-full bg-amber-400 transition-all"
+                    style={{ width: `${selectedConfPct}%` }}
+                  />
                 </div>
-                <div>
-                  <div className="text-[9px] tracking-wider text-slate-500 uppercase">
-                    Region Area
-                  </div>
-                  <div className="mt-0.5 font-mono text-slate-200">
-                    {formatAreaSqM(selectedFeature.properties.areaSqM)}
-                  </div>
-                </div>
+              )}
+
+              <div className="flex items-center justify-between rounded-md bg-slate-900/75 px-2.5 py-2 text-xs">
+                <span className="text-slate-400">Estimated changed area</span>
+                <span className="font-semibold text-slate-100">
+                  {formatAreaSqM(selectedFeature.properties.areaSqM)}
+                </span>
               </div>
 
               {selectedFeature.properties.notes && (
-                <p className="rounded bg-slate-900/90 px-2 py-1.5 text-[11px] leading-relaxed text-slate-400">
+                <p className="text-[11px] leading-relaxed text-slate-400">
                   {selectedFeature.properties.notes}
                 </p>
               )}
-
-              {/* Before / After / Change Mask Previews */}
-              <div>
-                <div className="mb-1.5 text-[9px] font-semibold tracking-wider text-slate-500 uppercase">
-                  Imagery &amp; Mask Chips
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <PreviewCard
-                    label="Before"
-                    url={selectedFeature.properties.beforePreviewUrl ?? comparison?.t1ImageUrl ?? null}
-                    accentClass="text-amber-300"
-                  />
-                  <PreviewCard
-                    label="After"
-                    url={selectedFeature.properties.afterPreviewUrl ?? comparison?.t2ImageUrl ?? null}
-                    accentClass="text-cyan-300"
-                  />
-                  <PreviewCard
-                    label="Mask"
-                    url={selectedFeature.properties.maskPreviewUrl ?? comparison?.maskOverlayUrl ?? null}
-                    accentClass="text-emerald-300"
-                  />
-                </div>
-              </div>
             </div>
           )}
         </section>
 
-        {/* Passing Regions List for quick keyboard/mouse selection */}
-        {allFeatures.length > 0 && (
-          <section className="border-t border-slate-800/80 pt-3">
-            <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-              <span>Detected Regions ({passingFeatures.length})</span>
+        {/* SECTION 2: Comparison Details */}
+        <section className="space-y-2.5 border-t border-slate-800/70 pt-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold text-slate-200">Comparison Details</h3>
+            {comparison && (
+              <span className="text-[11px] text-slate-400">
+                Total: <strong className="text-slate-200">{formatAreaSqM(displayedTotalAreaSqM)}</strong>
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <PreviewCard
+              label="Before"
+              sublabel={comparison?.t1Date ?? t1Scene?.acquisitionDate}
+              url={beforePreviewUrl}
+              accentClass="text-amber-300"
+            />
+            <PreviewCard
+              label="After"
+              sublabel={comparison?.t2Date ?? t2Scene?.acquisitionDate}
+              url={afterPreviewUrl}
+              accentClass="text-cyan-300"
+            />
+          </div>
+
+          {maskPreviewUrl && (
+            <PreviewCard
+              label="Detected Change Mask"
+              sublabel={selectedFeature ? selectedFeature.properties.regionId : 'Full scene'}
+              url={maskPreviewUrl}
+              accentClass="text-emerald-300"
+            />
+          )}
+
+          {/* Image Alignment Quality */}
+          <div
+            className="flex items-center justify-between rounded-lg bg-slate-950/70 px-3 py-2.5 text-xs ring-1 ring-slate-800/80"
+            title="Measures how accurately the Before and After images line up pixel-for-pixel"
+          >
+            <div>
+              <div className="flex items-center gap-1 text-slate-300">
+                <span>Image alignment quality</span>
+                <HelpCircle className="h-3 w-3 text-slate-500" />
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500">{alignment.detail}</div>
+            </div>
+            <span className={`inline-flex items-center gap-1 font-semibold ${alignment.toneClass}`}>
+              {comparison?.crsMatch !== false && comparison?.registrationErrorPx !== null && (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              )}
+              {alignment.label}
+            </span>
+          </div>
+        </section>
+
+        {/* SECTION 3: Analysis Controls */}
+        <section className="space-y-3 border-t border-slate-800/70 pt-4">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+            <SlidersHorizontal className="h-3.5 w-3.5 text-cyan-400" />
+            <h3>Analysis Controls</h3>
+          </div>
+
+          {/* Confidence Threshold */}
+          <div
+            className="rounded-lg bg-slate-950/70 p-3 ring-1 ring-slate-800/80"
+            title="Filter out low-confidence detections below this percentage"
+          >
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="confidence-threshold-slider" className="font-medium text-slate-200">
+                Confidence threshold
+              </label>
+              <span className="rounded-md bg-slate-900 px-2 py-0.5 font-mono text-xs font-semibold text-cyan-300 ring-1 ring-slate-700/80">
+                {Math.round(confidenceThreshold * 100)}%
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Only show changes at or above this confidence level
+            </p>
+            <input
+              id="confidence-threshold-slider"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={confidenceThreshold}
+              onChange={(e) => onThresholdChange(Number(e.target.value))}
+              className="mt-2.5 w-full accent-cyan-400"
+            />
+            <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
+              <span>0% (All)</span>
+              <span className="text-slate-300">
+                {passingFeatures.length} of {allFeatures.length} regions shown
+              </span>
+              <span>100%</span>
+            </div>
+          </div>
+
+          {/* Change-region details list */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-300">
+                Detected Change Regions ({passingFeatures.length})
+              </span>
               {allFeatures.length > passingFeatures.length && (
-                <span className="font-normal text-slate-500 normal-case">
-                  {allFeatures.length - passingFeatures.length} filtered
+                <span className="text-[11px] text-slate-500">
+                  {allFeatures.length - passingFeatures.length} hidden
                 </span>
               )}
             </div>
 
-            {passingFeatures.length === 0 ? (
-              <div className="rounded border border-slate-800 bg-slate-950/60 p-2.5 text-[11px] text-slate-500">
-                No polygons meet the {confidenceThreshold.toFixed(2)} confidence threshold. Lower the threshold to inspect detections.
+            {allFeatures.length === 0 ? (
+              <div className="rounded-lg bg-slate-950/50 p-3 text-center text-xs text-slate-500 ring-1 ring-slate-800/70">
+                {comparison
+                  ? 'No change regions were detected in this comparison.'
+                  : 'Run a comparison to list detected change regions.'}
+              </div>
+            ) : passingFeatures.length === 0 ? (
+              <div className="rounded-lg bg-slate-950/50 p-3 text-xs text-slate-400 ring-1 ring-slate-800/70">
+                No regions meet {Math.round(confidenceThreshold * 100)}% confidence. Lower the threshold above to view results.
               </div>
             ) : (
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 {passingFeatures.map((f) => {
                   const id = f.properties.regionId
                   const active = id === selectedRegionId
                   const conf = f.properties.confidence
+                  const confPct = conf !== null ? Math.round(conf * 100) : null
                   return (
                     <button
                       key={id}
                       type="button"
                       onClick={() => onSelectRegion(id)}
-                      className={`flex w-full items-center justify-between rounded border px-2 py-1.5 text-left transition-colors ${
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors ${
                         active
-                          ? 'border-amber-500/60 bg-amber-500/10 text-amber-200'
-                          : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700 hover:bg-slate-900'
+                          ? 'bg-amber-500/12 text-amber-200 ring-1 ring-amber-400/60'
+                          : 'bg-slate-950/70 text-slate-200 ring-1 ring-slate-800/80 hover:bg-slate-900 hover:ring-slate-700'
                       }`}
                     >
-                      <div className="min-w-0 pr-2">
-                        <div className="truncate font-mono text-[11px] font-medium">{id}</div>
-                        <div className="truncate text-[10px] text-slate-400">
-                          {f.properties.classification ?? 'Unclassified'}
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-medium">
+                          {f.properties.classification ?? id}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
+                          <span className="font-mono">{id}</span>
+                          {f.properties.areaSqM !== null && (
+                            <span>• {formatAreaSqM(f.properties.areaSqM)}</span>
+                          )}
                         </div>
                       </div>
-                      <span className="shrink-0 font-mono text-[10px] text-cyan-300">
-                        {conf !== null ? `${Math.round(conf * 100)}%` : '—'}
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                          active
+                            ? 'bg-amber-500/20 text-amber-200'
+                            : 'bg-cyan-500/10 text-cyan-300'
+                        }`}
+                      >
+                        {confPct !== null ? `${confPct}%` : '—'}
                       </span>
                     </button>
                   )
                 })}
               </div>
             )}
-          </section>
-        )}
+          </div>
+        </section>
       </div>
     </aside>
   )

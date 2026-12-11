@@ -11,8 +11,6 @@
  * metadata fields are typed explicitly below and isolated in services/api.ts adapters.
  */
 
-export type DataSourceMode = 'mock' | 'live'
-
 export type WorkspaceViewMode = 'map' | 'swipe' | 'split'
 
 export type BasemapMode = 'satellite' | 'dark'
@@ -105,7 +103,6 @@ export interface SatelliteScene {
   thumbnailUrl: string | null
   crs: string | null
   tags: string[]
-  isMock: boolean
 }
 
 export interface SearchFilters {
@@ -167,7 +164,6 @@ export interface ComparisonAnalysis {
   thresholdUsed: number
   geojson: ChangeFeatureCollection | null
   geojsonWarning: string | null
-  isMock: boolean
 }
 
 export interface ApiRequestState {
