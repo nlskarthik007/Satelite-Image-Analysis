@@ -39,9 +39,11 @@ OUTPUTS_DIR = DATA_DIR / "outputs"
 WEIGHTS_PATH = PROJECT_ROOT / "weights" / "siamese_unet.pth"
 FAISS_INDEX_PATH = DATA_DIR / "tiles.faiss"
 STAC_MANIFEST_PATH = PREVIEWS_DIR / "stac_tiles.json"
+STAC_SCENES_MANIFEST_PATH = PREVIEWS_DIR / "stac_scenes.json"
 
 MAX_REGISTRATION_ERROR_PX = 5.0
-TILE_IMAGE_SIZE = (256, 256)
+DEFAULT_DATE_FROM = "2022-01-01"
+DEFAULT_DATE_TO = "2026-12-31"
 
 ALLOWED_ORIGINS = [
     "http://localhost:5173",
@@ -49,8 +51,8 @@ ALLOWED_ORIGINS = [
 ]
 
 _REAL_TILE_DESCRIPTIONS: dict[str, str] = {
-    "blr_city_core": "built-up areas urban core buildings roads residential bengaluru city",
-    "blr_urban_expansion": "built-up areas urban expansion construction residential blocks bengaluru",
+    "blr_city_core": "built-up areas urban core buildings roads residential bengaluru bangalore city",
+    "blr_urban_expansion": "built-up areas urban expansion construction residential blocks bengaluru bangalore",
     "mumbai_port_coast": "coastal port harbor dock ships containers water mumbai coastline",
     "chennai_harbor": "coastal port harbor dock containers sea water chennai",
     "western_ghats_forest": "dense vegetation forest canopy trees green woodland western ghats",
@@ -62,16 +64,26 @@ _REAL_TILE_DESCRIPTIONS: dict[str, str] = {
 _QUERY_SYNONYMS: dict[str, set[str]] = {
     "urban": {"built-up", "buildings", "city", "residential", "construction", "expansion"},
     "built-up": {"urban", "buildings", "city", "residential", "construction", "port"},
+    "areas": {"built-up", "urban", "dense", "vegetation"},
     "buildings": {"built-up", "urban", "city", "residential", "construction"},
     "vegetation": {"dense", "forest", "trees", "green", "agriculture", "canopy"},
+    "dense": {"vegetation", "forest", "trees", "green"},
     "forest": {"dense", "vegetation", "trees", "green", "canopy", "woodland"},
     "port": {"coastal", "harbor", "dock", "ships", "containers", "water"},
+    "coastal": {"port", "harbor", "water", "sea", "coastline"},
     "coast": {"coastal", "port", "harbor", "water", "sea"},
     "water": {"river", "port", "coastal", "harbor", "sea", "floodplain"},
     "river": {"water", "bridge", "floodplain"},
     "solar": {"desert", "arid", "barren", "energy"},
     "farm": {"agriculture", "crop", "farmland", "solar"},
     "agriculture": {"crop", "farmland", "fields", "green", "vegetation"},
+}
+
+_GENERIC_QUERIES = {"", "satellite", "satellite scene", "scene", "all", "scenes", "stac"}
+_LAND_COVER_WORDS = set(_QUERY_SYNONYMS.keys()) | {
+    "built-up", "areas", "harbor", "dock", "ships", "containers", "green", "trees",
+    "canopy", "woodland", "barren", "land", "arid", "desert", "terrain", "crop",
+    "fields", "farmland", "roads", "residential", "construction", "expansion", "stac",
 }
 
 
@@ -108,9 +120,77 @@ def _load_real_stac_tiles() -> dict[str, dict[str, Any]]:
     return loaded
 
 
+def _load_dynamic_scenes() -> dict[str, list[dict[str, Any]]]:
+    """Load persisted multi-date STAC scene lists keyed by cache key."""
+    if not STAC_SCENES_MANIFEST_PATH.is_file():
+        return {}
+    raw = stac_fetcher.load_stac_manifest(STAC_SCENES_MANIFEST_PATH)
+    cleaned: dict[str, list[dict[str, Any]]] = {}
+    for key, val in raw.items():
+        if isinstance(val, list):
+            valid = [s for s in val if isinstance(s, dict) and Path(str(s.get("image_path", ""))).is_file()]
+            if valid:
+                cleaned[key] = valid
+    return cleaned
+
+
 _STAC_TILES: dict[str, dict[str, Any]] = stac_fetcher.load_stac_manifest(STAC_MANIFEST_PATH)
 _REAL_STAC_TILES: dict[str, dict[str, Any]] = _load_real_stac_tiles()
+_DYNAMIC_STAC_SCENES: dict[str, list[dict[str, Any]]] = _load_dynamic_scenes()
 _INDEXED_TILES: dict[str, dict[str, Any]] = {}
+_SCENE_REGISTRY: dict[str, dict[str, Any]] = {}
+
+
+def _bootstrap_scene_registry() -> None:
+    """Populate _SCENE_REGISTRY from persisted multi-date and catalog STAC scenes."""
+    for scenes in _DYNAMIC_STAC_SCENES.values():
+        for sc in scenes:
+            _SCENE_REGISTRY[sc["scene_id"]] = sc
+    for tile in _REAL_STAC_TILES.values():
+        _register_tile_scenes(tile)
+    for tile in _STAC_TILES.values():
+        _register_tile_scenes(tile)
+
+
+def _register_tile_scenes(tile: dict[str, Any]) -> None:
+    """Register a paired tile's Before and After scenes in _SCENE_REGISTRY."""
+    loc_key = tile["tile_id"]
+    bbox = tile["bbox"]
+    acq_after = str(tile.get("acquisition_date_b") or tile.get("acquisition_date") or "")
+    acq_before = str(tile.get("acquisition_date_a") or acq_after)
+    if tile.get("before_path") and tile.get("scene_a_id"):
+        _SCENE_REGISTRY[tile["scene_a_id"]] = {
+            "scene_id": tile["scene_a_id"],
+            "location_key": loc_key,
+            "acquisition_date": acq_before,
+            "bbox": bbox,
+            "image_url": tile["before_image_url"],
+            "image_path": tile["before_path"],
+            "cloud_cover": tile.get("cloud_cover"),
+            "sensor": "Sentinel-2 L2A (STAC)",
+            "source": tile.get("source", "earth-search-stac"),
+        }
+    if tile.get("after_path") and tile.get("scene_b_id"):
+        _SCENE_REGISTRY[tile["scene_b_id"]] = {
+            "scene_id": tile["scene_b_id"],
+            "location_key": loc_key,
+            "acquisition_date": acq_after,
+            "bbox": bbox,
+            "image_url": tile["after_image_url"],
+            "image_path": tile["after_path"],
+            "cloud_cover": tile.get("cloud_cover"),
+            "sensor": "Sentinel-2 L2A (STAC)",
+            "source": tile.get("source", "earth-search-stac"),
+        }
+
+
+def _save_dynamic_scenes() -> None:
+    """Persist multi-date STAC scene cache to disk."""
+    STAC_SCENES_MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
+    STAC_SCENES_MANIFEST_PATH.write_text(
+        __import__("json").dumps(_DYNAMIC_STAC_SCENES, indent=2),
+        encoding="utf-8",
+    )
 
 
 def _save_binary_mask_png(binary_mask: np.ndarray, comparison_id: str) -> str:
@@ -149,7 +229,6 @@ def _siamese_encoder_ssim_change(
     if img_b.shape != img_a.shape:
         img_b = cv2.resize(img_b, (img_a.shape[1], img_a.shape[0]), interpolation=cv2.INTER_LINEAR)
 
-    # Radiometric gain/offset alignment reduces uniform seasonal lighting differences.
     b_f = img_b.astype(np.float32)
     a_f = img_a.astype(np.float32)
     b_matched = np.clip(
@@ -214,6 +293,81 @@ def _expand_query_tokens(query: str) -> set[str]:
     return expanded
 
 
+def _is_place_query(query: str) -> bool:
+    """Return True when query appears to name a specific geographic place/city/region."""
+    cleaned = query.strip().lower()
+    if cleaned in _GENERIC_QUERIES:
+        return False
+    tokens = {tok.strip(".,!?\"'") for tok in cleaned.split() if tok.strip()}
+    if not tokens:
+        return False
+    return not tokens.issubset(_LAND_COVER_WORDS)
+
+
+def _scene_to_search_result(scene: dict[str, Any], score: float = 0.96) -> SearchResult:
+    """Convert a STAC scene record into a SearchResult and register it."""
+    _SCENE_REGISTRY[scene["scene_id"]] = scene
+    return SearchResult(
+        tile_id=scene["scene_id"],
+        score=score,
+        acquisition_date=scene["acquisition_date"],
+        cloud_cover=scene.get("cloud_cover"),
+        bbox=scene["bbox"],
+        preview_url=scene["image_url"],
+        before_image_url=scene["image_url"],
+        after_image_url=scene["image_url"],
+        metadata={
+            "location_key": scene["location_key"],
+            "location_name": scene["location_name"],
+            "sensor": scene.get("sensor", "Sentinel-2 L2A (STAC)"),
+            "acquisition_date": scene["acquisition_date"],
+            "cloud_cover_pct": scene.get("cloud_cover"),
+            "image_url": scene["image_url"],
+            "before_path": scene["image_path"],
+            "after_path": scene["image_path"],
+            "raster_path": scene["scene_id"],
+            "tags": ["stac", "sentinel-2", scene["location_key"]],
+            "source": scene.get("source", "earth-search-stac"),
+        },
+    )
+
+
+def _fetch_dynamic_scenes_for_request(
+    bbox: list[float],
+    date_from: str,
+    date_to: str,
+    location_key: str,
+    location_name: str,
+    max_scenes: int = 4,
+) -> list[dict[str, Any]]:
+    """Fetch and cache multi-date Sentinel-2 scenes for a (bbox, date_from, date_to) key."""
+    cache_key = (
+        f"{location_key}|{bbox[0]:.3f},{bbox[1]:.3f},{bbox[2]:.3f},{bbox[3]:.3f}"
+        f"|{date_from}|{date_to}"
+    )
+    if cache_key in _DYNAMIC_STAC_SCENES:
+        scenes = _DYNAMIC_STAC_SCENES[cache_key]
+        for sc in scenes:
+            _SCENE_REGISTRY[sc["scene_id"]] = sc
+        return scenes
+
+    scenes = stac_fetcher.fetch_sentinel2_scenes(
+        bbox=bbox,
+        date_from=date_from,
+        date_to=date_to,
+        previews_dir=PREVIEWS_DIR,
+        max_cloud_cover=25.0,
+        max_scenes=max_scenes,
+        location_key=location_key,
+        location_name=location_name,
+    )
+    _DYNAMIC_STAC_SCENES[cache_key] = scenes
+    for sc in scenes:
+        _SCENE_REGISTRY[sc["scene_id"]] = sc
+    _save_dynamic_scenes()
+    return scenes
+
+
 def _emit_paired_search_results(
     tile: dict[str, Any],
     score: float,
@@ -225,6 +379,7 @@ def _emit_paired_search_results(
     source: str,
 ) -> list[SearchResult]:
     """Emit Before and After SearchResult entries sharing location_key for UI auto-pairing."""
+    _register_tile_scenes(tile)
     acq_after = str(tile.get("acquisition_date_b") or tile.get("acquisition_date") or "")
     acq_before = str(tile.get("acquisition_date_a") or acq_after)
     paired: list[SearchResult] = []
@@ -264,35 +419,60 @@ def _emit_paired_search_results(
     return paired
 
 
-def _maybe_fetch_stac_for_aoi(request: SearchRequest) -> None:
-    """When an AOI bbox has no cached STAC tile yet, fetch a live Sentinel-2 pair."""
-    if request.bbox is None:
-        return
-    if any(_bboxes_intersect(t["bbox"], request.bbox) for t in _STAC_TILES.values()):
-        return
-    if any(_bboxes_intersect(t["bbox"], request.bbox) for t in _REAL_STAC_TILES.values()):
-        return
-    try:
-        tile = stac_fetcher.fetch_sentinel2_pair(
-            bbox=request.bbox,
-            date_from=request.date_from or "2024-01-01",
-            date_to=request.date_to or "2024-12-31",
-            previews_dir=PREVIEWS_DIR,
-            max_cloud_cover=25.0,
-        )
-        _STAC_TILES[tile["tile_id"]] = tile
-        stac_fetcher.save_stac_manifest(STAC_MANIFEST_PATH, _STAC_TILES)
-    except Exception:
-        pass
-
-
 def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
-    """Search real Sentinel-2 STAC catalog and cached live AOI STAC tiles."""
+    """Search global places via Nominatim + Earth Search STAC, plus indexed Sentinel-2 regions."""
     real_tiles = _load_real_stac_tiles()
     if real_tiles:
         _REAL_STAC_TILES.update(real_tiles)
+        for t in real_tiles.values():
+            _register_tile_scenes(t)
 
-    _maybe_fetch_stac_for_aoi(request)
+    date_from = request.date_from or DEFAULT_DATE_FROM
+    date_to = request.date_to or DEFAULT_DATE_TO
+    has_custom_dates = bool(request.date_from or request.date_to)
+
+    # 1. Explicit AOI bounding box -> fetch multi-date Sentinel-2 scenes for that exact box & dates.
+    if request.bbox is not None:
+        loc_key = (
+            f"aoi_{request.bbox[0]:.2f}_{request.bbox[1]:.2f}"
+            .replace("-", "m")
+            .replace(".", "p")
+        )
+        try:
+            dynamic_scenes = _fetch_dynamic_scenes_for_request(
+                bbox=request.bbox,
+                date_from=date_from,
+                date_to=date_to,
+                location_key=loc_key,
+                location_name="Selected AOI",
+                max_scenes=4,
+            )
+            if dynamic_scenes:
+                return [_scene_to_search_result(sc, score=0.97) for sc in dynamic_scenes[: request.top_k]]
+        except Exception:
+            pass
+
+    # 2. Place/city/region query -> geocode anywhere on Earth and fetch multi-date STAC scenes.
+    if _is_place_query(request.query):
+        place = stac_fetcher.geocode_place(request.query)
+        if place is not None:
+            try:
+                dynamic_scenes = _fetch_dynamic_scenes_for_request(
+                    bbox=place["bbox"],
+                    date_from=date_from,
+                    date_to=date_to,
+                    location_key=place["slug"],
+                    location_name=place["name"],
+                    max_scenes=4,
+                )
+                if dynamic_scenes:
+                    return [
+                        _scene_to_search_result(sc, score=0.98)
+                        for sc in dynamic_scenes[: request.top_k]
+                    ]
+            except Exception:
+                pass
+
     query_tokens = _expand_query_tokens(request.query)
     scored: list[tuple[float, dict[str, Any]]] = []
 
@@ -306,7 +486,7 @@ def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
         if request.date_to and acq_before and acq_before > request.date_to:
             continue
         stac_tokens = {stac_tile["tile_id"].lower(), "stac", "sentinel", "satellite", "scene"}
-        stac_score = 0.96 if (query_tokens & stac_tokens) else 0.86
+        stac_score = 0.95 if (query_tokens & stac_tokens) else 0.85
         scored.append((stac_score, stac_tile))
 
     for idx, tile in enumerate(_REAL_STAC_TILES.values()):
@@ -314,9 +494,9 @@ def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
             continue
         acq_after = str(tile.get("acquisition_date_b") or tile.get("acquisition_date") or "")
         acq_before = str(tile.get("acquisition_date_a") or acq_after)
-        if request.date_from and acq_after and acq_after < request.date_from:
+        if has_custom_dates and request.date_from and acq_after and acq_after < request.date_from:
             continue
-        if request.date_to and acq_before and acq_before > request.date_to:
+        if has_custom_dates and request.date_to and acq_before and acq_before > request.date_to:
             continue
         desc_tokens = set(tile["description"].lower().split())
         overlap = len(query_tokens & desc_tokens)
@@ -445,7 +625,7 @@ def _normalize_search_result(item: SearchResult | dict[str, Any]) -> SearchResul
 
 
 def _resolve_tile_entry(request: ComparisonRequest) -> dict[str, Any]:
-    """Resolve a tile entry from indexed, real STAC, or disk previews, raising 404 if absent."""
+    """Resolve a tile or arbitrary two-scene pair, raising 404 if absent."""
     if request.tile_id:
         tid = request.tile_id.strip()
         tile = _INDEXED_TILES.get(tid) or _REAL_STAC_TILES.get(tid) or _STAC_TILES.get(tid)
@@ -473,7 +653,26 @@ def _resolve_tile_entry(request: ComparisonRequest) -> dict[str, Any]:
             )
         return tile
 
-    pair_key = (request.scene_a_id.strip(), request.scene_b_id.strip())  # type: ignore[union-attr]
+    id_a = request.scene_a_id.strip()  # type: ignore[union-attr]
+    id_b = request.scene_b_id.strip()  # type: ignore[union-attr]
+    scene_a = _SCENE_REGISTRY.get(id_a)
+    scene_b = _SCENE_REGISTRY.get(id_b)
+    if scene_a is not None and scene_b is not None:
+        loc = scene_b.get("location_key") or scene_a.get("location_key") or id_a
+        return {
+            "tile_id": loc,
+            "comparison_id": f"cmp_{id_a}__{id_b}"[:80],
+            "scene_a_id": id_a,
+            "scene_b_id": id_b,
+            "bbox": scene_b["bbox"],
+            "before_image_url": scene_a["image_url"],
+            "after_image_url": scene_b["image_url"],
+            "before_path": scene_a["image_path"],
+            "after_path": scene_b["image_path"],
+            "source": scene_b.get("source", "earth-search-stac"),
+        }
+
+    pair_key = (id_a, id_b)
     for catalog in (_INDEXED_TILES.values(), _REAL_STAC_TILES.values(), _STAC_TILES.values()):
         for entry in catalog:
             if (entry["scene_a_id"], entry["scene_b_id"]) == pair_key:
@@ -490,40 +689,37 @@ def _resolve_tile_entry(request: ComparisonRequest) -> dict[str, Any]:
 
 
 def _run_search_pipeline(request: SearchRequest) -> list[SearchResult]:
-    """Call RemoteCLIP/FAISS search service when ready, else search real STAC catalog."""
-    search_fn = getattr(search_service, "search_tiles", None) or getattr(
-        search_service, "semantic_search", None
-    )
-    if callable(search_fn):
-        try:
-            sig = inspect.signature(search_fn)
-            params = sig.parameters
-            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-            if len(params) == 1 and "request" in params and not has_var_kw:
-                raw = search_fn(request)
-            elif "query" in params or has_var_kw:
-                candidate_kwargs = {
-                    "query": request.query,
-                    "bbox": request.bbox,
-                    "date_from": request.date_from,
-                    "date_to": request.date_to,
-                    "top_k": request.top_k,
-                }
-                call_kwargs = (
-                    candidate_kwargs
-                    if has_var_kw
-                    else {k: v for k, v in candidate_kwargs.items() if k in params}
-                )
-                raw = search_fn(**call_kwargs)
-            else:
-                raw = search_fn(request)
-            normalized = [_normalize_search_result(item) for item in raw]
-            if request.bbox is not None and not normalized:
-                _maybe_fetch_stac_for_aoi(request)
-                return _search_real_catalog(request)
-            return normalized
-        except (NotImplementedError, FileNotFoundError):
-            pass
+    """Call RemoteCLIP/FAISS search service when applicable, else global STAC + catalog search."""
+    if not _is_place_query(request.query) and request.bbox is None:
+        search_fn = getattr(search_service, "search_tiles", None) or getattr(
+            search_service, "semantic_search", None
+        )
+        if callable(search_fn):
+            try:
+                sig = inspect.signature(search_fn)
+                params = sig.parameters
+                has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                if len(params) == 1 and "request" in params and not has_var_kw:
+                    raw = search_fn(request)
+                elif "query" in params or has_var_kw:
+                    candidate_kwargs = {
+                        "query": request.query,
+                        "bbox": request.bbox,
+                        "date_from": request.date_from,
+                        "date_to": request.date_to,
+                        "top_k": request.top_k,
+                    }
+                    call_kwargs = (
+                        candidate_kwargs
+                        if has_var_kw
+                        else {k: v for k, v in candidate_kwargs.items() if k in params}
+                    )
+                    raw = search_fn(**call_kwargs)
+                else:
+                    raw = search_fn(request)
+                return [_normalize_search_result(item) for item in raw]
+            except (NotImplementedError, FileNotFoundError):
+                pass
 
     return _search_real_catalog(request)
 
@@ -587,8 +783,6 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
         else 0.0
     )
 
-    # On 10m Sentinel-2 imagery, the 0.5m LEVIR-CD head may output 0 pixels;
-    # use Siamese encoder multi-scale feature diffs + SSIM structural change.
     if int(np.sum(mask_array > 0)) == 0:
         mask_array, prob_map, pred_confidence = _siamese_encoder_ssim_change(
             t1_path, t2_path, WEIGHTS_PATH, threshold=request.threshold
@@ -621,6 +815,7 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
 
 
 _ensure_static_directories()
+_bootstrap_scene_registry()
 
 app = FastAPI(
     title="Satellite Image Search and Change Analysis API",
@@ -648,7 +843,7 @@ def root_redirect() -> RedirectResponse:
 def health_check() -> HealthResponse:
     """Return service health, model availability flags, and indexed tile count."""
     has_faiss = FAISS_INDEX_PATH.is_file() or any(DATA_DIR.rglob("*.faiss"))
-    searchable_count = len(_REAL_STAC_TILES) + len(_STAC_TILES)
+    searchable_count = len(_REAL_STAC_TILES) + len(_STAC_TILES) + len(_DYNAMIC_STAC_SCENES)
     count_fn = getattr(search_service, "get_indexed_count", None)
     if callable(count_fn):
         try:
@@ -686,18 +881,19 @@ def fetch_stac_tile_endpoint(request: TileFetchRequest) -> TileFetchResponse:
         ) from exc
 
     _STAC_TILES[tile["tile_id"]] = tile
+    _register_tile_scenes(tile)
     stac_fetcher.save_stac_manifest(STAC_MANIFEST_PATH, _STAC_TILES)
     return TileFetchResponse(**tile)
 
 
 @app.post("/api/v1/search", response_model=SearchResponse)
 def search_tiles_endpoint(request: SearchRequest) -> SearchResponse:
-    """Search indexed satellite tiles by natural-language query, AOI bbox, and date range."""
+    """Search global places via Nominatim + STAC or indexed Sentinel-2 scenes."""
     results = _run_search_pipeline(request)
     return SearchResponse(query=request.query, total=len(results), results=results)
 
 
 @app.post("/api/v1/comparisons", response_model=ComparisonResponse)
 def create_comparison_endpoint(request: ComparisonRequest) -> ComparisonResponse:
-    """Run alignment validation and bi-temporal change analysis for a tile or scene pair."""
+    """Run alignment validation and bi-temporal change analysis for any two selected dates."""
     return _run_comparison_pipeline(request)

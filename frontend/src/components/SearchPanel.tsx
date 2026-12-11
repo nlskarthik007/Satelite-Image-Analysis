@@ -19,10 +19,11 @@ import type { BoundingBox, SatelliteScene, SearchFilters } from '../types'
 import { formatBboxDetailed, formatBboxShort } from '../utils/geo'
 
 const EXAMPLE_SEARCH_QUERIES = [
+  'Hyderabad',
+  'Dubai',
   'built-up areas',
-  'dense vegetation',
   'coastal port',
-  'stac',
+  'dense vegetation',
 ]
 
 interface SearchPanelProps {
@@ -92,7 +93,7 @@ export function SearchPanel({
   onRunComparison,
   onCaptureMapAoi,
 }: SearchPanelProps) {
-  const [filtersOpen, setFiltersOpen] = useState<boolean>(false)
+  const [filtersOpen, setFiltersOpen] = useState<boolean>(true)
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -158,7 +159,7 @@ export function SearchPanel({
               type="text"
               value={filters.query}
               onChange={(e) => onFiltersChange({ ...filters, query: e.target.value })}
-              placeholder="Describe what you want to find..."
+              placeholder="City, place, or feature (e.g. Hyderabad, Dubai, port)..."
               aria-label="Search satellite imagery"
               className="w-full rounded-lg border border-slate-700/90 bg-slate-950 py-2 pr-3 pl-8 text-sm text-slate-100 placeholder-slate-500 transition-colors focus:border-cyan-400 focus:outline-none"
             />

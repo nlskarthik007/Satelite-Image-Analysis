@@ -34,7 +34,7 @@ const INITIAL_FILTERS: SearchFilters = {
   endDate: '',
   aoiEnabled: false,
   aoiBbox: DEFAULT_AOI_BBOX,
-  topK: 12,
+  topK: 24,
 }
 
 export function App() {

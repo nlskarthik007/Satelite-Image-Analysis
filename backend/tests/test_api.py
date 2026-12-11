@@ -15,8 +15,11 @@ from backend.app.main import (
     OUTPUTS_DIR,
     PREVIEWS_DIR,
     WEIGHTS_PATH,
+    _DYNAMIC_STAC_SCENES,
     _INDEXED_TILES,
+    _SCENE_REGISTRY,
     _STAC_TILES,
+    _is_place_query,
     app,
 )
 from backend.app.services.geo_ops import check_crs_match, compute_registration_error, mask_to_geojson
@@ -104,6 +107,7 @@ class BackendApiProductionTests(unittest.TestCase):
                 with patch("backend.app.main.DATA_DIR", tmp_data), \
                      patch("backend.app.main._REAL_STAC_TILES", {}), \
                      patch("backend.app.main._STAC_TILES", {}), \
+                     patch("backend.app.main._fetch_dynamic_scenes_for_request", return_value=[]), \
                      patch("backend.app.main.search_service.search_tiles", side_effect=NotImplementedError), \
                      patch("backend.app.main.search_service.semantic_search", side_effect=NotImplementedError):
                     search_resp = self.client.post(
@@ -257,6 +261,107 @@ class BackendApiProductionTests(unittest.TestCase):
             _STAC_TILES.pop(tile_id, None)
             path_a.unlink(missing_ok=True)
             path_b.unlink(missing_ok=True)
+
+    def test_global_place_query_and_arbitrary_date_pair_comparison(self) -> None:
+        """Place queries geocode + return multi-date scenes; any two dates can be compared."""
+        self.assertTrue(_is_place_query("Hyderabad"))
+        self.assertTrue(_is_place_query("Dubai Marina"))
+        self.assertFalse(_is_place_query("built-up areas"))
+        self.assertFalse(_is_place_query("dense vegetation"))
+
+        p1, p2 = _make_textured_pair(PREVIEWS_DIR, PREVIEWS_DIR, "unit_place_1")
+        _, p3 = _make_textured_pair(PREVIEWS_DIR, PREVIEWS_DIR, "unit_place_2")
+        fake_scenes = [
+            {
+                "scene_id": "hyd_2023_02",
+                "stac_item_id": "S2A_HYD_1",
+                "location_key": "hyderabad",
+                "location_name": "Hyderabad (2023-02-10)",
+                "acquisition_date": "2023-02-10",
+                "cloud_cover": 2.0,
+                "bbox": [78.46, 17.35, 78.48, 17.37],
+                "image_url": "/static/previews/unit_place_1_A.png",
+                "image_path": str(p1),
+                "sensor": "Sentinel-2 L2A (STAC)",
+                "source": "earth-search-stac",
+            },
+            {
+                "scene_id": "hyd_2024_01",
+                "stac_item_id": "S2A_HYD_2",
+                "location_key": "hyderabad",
+                "location_name": "Hyderabad (2024-01-15)",
+                "acquisition_date": "2024-01-15",
+                "cloud_cover": 4.0,
+                "bbox": [78.46, 17.35, 78.48, 17.37],
+                "image_url": "/static/previews/unit_place_1_B.png",
+                "image_path": str(p2),
+                "sensor": "Sentinel-2 L2A (STAC)",
+                "source": "earth-search-stac",
+            },
+            {
+                "scene_id": "hyd_2024_12",
+                "stac_item_id": "S2B_HYD_3",
+                "location_key": "hyderabad",
+                "location_name": "Hyderabad (2024-12-10)",
+                "acquisition_date": "2024-12-10",
+                "cloud_cover": 1.5,
+                "bbox": [78.46, 17.35, 78.48, 17.37],
+                "image_url": "/static/previews/unit_place_2_B.png",
+                "image_path": str(p3),
+                "sensor": "Sentinel-2 L2A (STAC)",
+                "source": "earth-search-stac",
+            },
+        ]
+        try:
+            with patch(
+                "backend.app.main.stac_fetcher.geocode_place",
+                return_value={"name": "Hyderabad", "slug": "hyderabad", "bbox": [78.46, 17.35, 78.48, 17.37]},
+            ), patch(
+                "backend.app.main.stac_fetcher.fetch_sentinel2_scenes",
+                return_value=fake_scenes,
+            ), patch("backend.app.main._save_dynamic_scenes"):
+                s_resp = self.client.post(
+                    "/api/v1/search",
+                    json={"query": "Hyderabad", "date_from": "2023-01-01", "date_to": "2024-12-31", "top_k": 6},
+                )
+            self.assertEqual(s_resp.status_code, 200)
+            items = s_resp.json()["results"]
+            self.assertEqual(len(items), 3)
+            self.assertEqual([i["tile_id"] for i in items], ["hyd_2023_02", "hyd_2024_01", "hyd_2024_12"])
+
+            # Compare 1st date vs 3rd date (arbitrary pair selection)
+            if WEIGHTS_PATH.is_file():
+                cmp_resp = self.client.post(
+                    "/api/v1/comparisons",
+                    json={"scene_a_id": "hyd_2023_02", "scene_b_id": "hyd_2024_12", "threshold": 0.45},
+                )
+            else:
+                fake_mask = np.zeros((256, 256), dtype=np.uint8)
+                fake_mask[70:135, 65:130] = 1
+                fake_prob = np.full((256, 256), 0.85, dtype=np.float32)
+                with patch(
+                    "backend.app.main.infer_cd.predict_change",
+                    return_value={"binary_mask": fake_mask, "prob_map": fake_prob, "confidence": 0.85},
+                ), patch("backend.app.main.WEIGHTS_PATH", p1):
+                    cmp_resp = self.client.post(
+                        "/api/v1/comparisons",
+                        json={"scene_a_id": "hyd_2023_02", "scene_b_id": "hyd_2024_12", "threshold": 0.45},
+                    )
+            self.assertEqual(cmp_resp.status_code, 200)
+            cdata = cmp_resp.json()
+            self.assertGreater(cdata["changed_area_sqm"], 0.0)
+            self.assertEqual(cdata["before_image_url"], "/static/previews/unit_place_1_A.png")
+            self.assertEqual(cdata["after_image_url"], "/static/previews/unit_place_2_B.png")
+        finally:
+            for k in list(_DYNAMIC_STAC_SCENES.keys()):
+                if k.startswith("hyderabad|"):
+                    _DYNAMIC_STAC_SCENES.pop(k, None)
+            for sid in ("hyd_2023_02", "hyd_2024_01", "hyd_2024_12"):
+                _SCENE_REGISTRY.pop(sid, None)
+            p1.unlink(missing_ok=True)
+            p2.unlink(missing_ok=True)
+            p3.unlink(missing_ok=True)
+            (OUTPUTS_DIR / "cmp_hyd_2023_02__hyd_2024_12_mask.png").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
