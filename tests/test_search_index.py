@@ -21,8 +21,12 @@ WEIGHTS_DIR = PROJECT_ROOT / "weights"
 def _find_weights() -> Path | None:
     if DEFAULT_WEIGHTS_PATH.is_file():
         return DEFAULT_WEIGHTS_PATH
-    for ext in ("*.pt", "*.pth", "*.safetensors"):
-        matches = sorted(WEIGHTS_DIR.glob(ext))
+    for pattern in ("*RemoteCLIP*.pt", "*RemoteCLIP*.pth", "*RemoteCLIP*.safetensors", "*.pt"):
+        matches = sorted(
+            path
+            for path in WEIGHTS_DIR.glob(pattern)
+            if path.is_file() and not path.name.lower().startswith("siamese_unet")
+        )
         if matches:
             return matches[0]
     return None
