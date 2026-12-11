@@ -3,7 +3,6 @@ import {
   Columns2,
   Layers,
   Map as MapIcon,
-  Radio,
   SplitSquareHorizontal,
 } from 'lucide-react'
 import { InspectorPanel } from './components/InspectorPanel'
@@ -46,10 +45,10 @@ export function App() {
   }>({
     checked: false,
     ok: false,
-    message: `Connecting (${getApiBaseUrl()})...`,
+    message: `Connecting to ${getApiBaseUrl()}...`,
   })
 
-  const [viewMode, setViewMode] = useState<WorkspaceViewMode>('split')
+  const [viewMode, setViewMode] = useState<WorkspaceViewMode>('map')
   const [filters, setFilters] = useState<SearchFilters>(INITIAL_FILTERS)
   const [scenes, setScenes] = useState<SatelliteScene[]>([])
   const [searchLoading, setSearchLoading] = useState<boolean>(false)
@@ -129,7 +128,7 @@ export function App() {
       setBackendStatus({
         checked: true,
         ok: health.ok,
-        message: health.ok ? `Connected (${getApiBaseUrl()})` : health.statusText,
+        message: health.ok ? `Connected to ${getApiBaseUrl()}` : health.statusText,
       })
 
       const initialScenes = await executeSearch(INITIAL_FILTERS)
@@ -263,37 +262,53 @@ export function App() {
       beforeUrl: comparison?.t1ImageUrl ?? t1Scene?.imageUrl ?? null,
       afterUrl: comparison?.t2ImageUrl ?? t2Scene?.imageUrl ?? null,
       maskOverlayUrl: comparison?.maskOverlayUrl ?? null,
-      beforeLabel: t1Scene ? `Before • ${t1Scene.acquisitionDate}` : 'Before (T1)',
-      afterLabel: t2Scene ? `After • ${t2Scene.acquisitionDate}` : 'After (T2)',
+      beforeLabel: t1Scene ? `Before • ${t1Scene.acquisitionDate}` : 'Before',
+      afterLabel: t2Scene ? `After • ${t2Scene.acquisitionDate}` : 'After',
       beforeId: t1Scene?.id,
       afterId: t2Scene?.id,
     }),
     [comparison, t1Scene, t2Scene],
   )
 
+  const statusLabel = !backendStatus.checked
+    ? 'Connecting...'
+    : backendStatus.ok
+      ? 'Service Ready'
+      : 'Service Offline'
+
   return (
     <div className="flex min-h-screen w-full flex-col bg-slate-950 text-slate-100 lg:h-screen lg:overflow-hidden">
       {/* Top Workstation Header */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-800/90 bg-slate-950 px-3.5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-cyan-500/40 bg-cyan-500/10">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-800/80 bg-slate-950 px-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-cyan-500/12 ring-1 ring-cyan-500/35">
             <Layers className="h-4 w-4 text-cyan-400" />
           </div>
           <div className="min-w-0">
-            <h1 className="truncate text-xs font-semibold tracking-tight text-slate-100 sm:text-sm">
+            <h1 className="truncate text-sm font-semibold tracking-tight text-slate-100">
               Satellite Image Search &amp; Change Analysis
             </h1>
+            <p className="hidden truncate text-[11px] text-slate-400 sm:block">
+              Search satellite scenes, compare dates, and inspect detected changes
+            </p>
           </div>
         </div>
 
         {/* Center Workspace View Mode Switcher */}
-        <div className="hidden items-center gap-1 rounded border border-slate-800 bg-slate-900 p-0.5 sm:flex">
+        <div
+          className="hidden items-center gap-1 rounded-lg bg-slate-900 p-1 ring-1 ring-slate-800 sm:flex"
+          role="tablist"
+          aria-label="Workspace view mode"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={viewMode === 'map'}
             onClick={() => setViewMode('map')}
-            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
+            title="Full interactive map with imagery and change overlays"
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
               viewMode === 'map'
-                ? 'bg-slate-800 text-cyan-300'
+                ? 'bg-slate-800 text-cyan-300 shadow-xs'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -302,54 +317,68 @@ export function App() {
           </button>
           <button
             type="button"
-            onClick={() => setViewMode('split')}
-            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
-              viewMode === 'split'
-                ? 'bg-slate-800 text-cyan-300'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Columns2 className="h-3.5 w-3.5" />
-            Split View
-          </button>
-          <button
-            type="button"
+            role="tab"
+            aria-selected={viewMode === 'swipe'}
             onClick={() => setViewMode('swipe')}
-            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
+            title="Compare Before and After images with a draggable divider"
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
               viewMode === 'swipe'
-                ? 'bg-slate-800 text-cyan-300'
+                ? 'bg-slate-800 text-cyan-300 shadow-xs'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             <SplitSquareHorizontal className="h-3.5 w-3.5" />
             Swipe Compare
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'split'}
+            onClick={() => setViewMode('split')}
+            title="View the interactive map and swipe comparison side by side"
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              viewMode === 'split'
+                ? 'bg-slate-800 text-cyan-300 shadow-xs'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Columns2 className="h-3.5 w-3.5" />
+            Side-by-Side
+          </button>
         </div>
 
-        {/* Live FastAPI Status */}
-        <div className="flex items-center gap-2">
-          <div
-            className="flex items-center gap-1.5 rounded border border-slate-800 bg-slate-900 px-2.5 py-1 font-mono text-[10px] text-slate-300"
-            title={backendStatus.message}
-          >
-            <Radio className={`h-3 w-3 ${backendStatus.ok ? 'text-emerald-400' : 'text-rose-400'}`} />
-            <span className="max-w-[200px] truncate">{backendStatus.message}</span>
-          </div>
+        {/* Clean Service Status Pill */}
+        <div
+          className="flex items-center gap-2 rounded-full bg-slate-900/90 px-3 py-1.5 text-xs text-slate-300 ring-1 ring-slate-800"
+          title={backendStatus.message}
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${
+              !backendStatus.checked
+                ? 'bg-amber-400'
+                : backendStatus.ok
+                  ? 'bg-emerald-400'
+                  : 'bg-rose-400'
+            }`}
+          />
+          <span className="font-medium">{statusLabel}</span>
         </div>
       </header>
 
       {/* Mobile View Mode Bar */}
-      <div className="flex items-center justify-center gap-1 border-b border-slate-800 bg-slate-900/70 p-1.5 sm:hidden">
-        {(['map', 'split', 'swipe'] as const).map((mode) => (
+      <div className="flex items-center justify-center gap-1 border-b border-slate-800 bg-slate-900/60 p-2 sm:hidden">
+        {(['map', 'swipe', 'split'] as const).map((mode) => (
           <button
             key={mode}
             type="button"
             onClick={() => setViewMode(mode)}
-            className={`rounded px-3 py-1 text-xs font-medium capitalize ${
-              viewMode === mode ? 'bg-slate-800 text-cyan-300' : 'text-slate-400'
+            className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+              viewMode === mode
+                ? 'bg-slate-800 text-cyan-300'
+                : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            {mode === 'split' ? 'Split View' : mode === 'swipe' ? 'Swipe' : 'Map'}
+            {mode === 'map' ? 'Map' : mode === 'swipe' ? 'Swipe Compare' : 'Side-by-Side'}
           </button>
         ))}
       </div>
@@ -413,8 +442,8 @@ export function App() {
           )}
 
           {viewMode === 'split' && (
-            <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[1.25fr_1fr] xl:grid-cols-[1.35fr_1fr] xl:grid-rows-1">
-              <div className="min-h-[260px] min-w-0 border-b border-slate-800 xl:border-r xl:border-b-0">
+            <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[1.3fr_1fr] xl:grid-cols-[1.4fr_1fr] xl:grid-rows-1">
+              <div className="min-h-[260px] min-w-0 border-b border-slate-800/80 xl:border-r xl:border-b-0">
                 <MapViewport
                   scenes={scenes}
                   selectedScene={selectedScene}
@@ -447,12 +476,15 @@ export function App() {
         {/* Right Sidebar: InspectorPanel */}
         <InspectorPanel
           comparison={comparison}
+          t1Scene={t1Scene}
+          t2Scene={t2Scene}
           loading={comparisonLoading}
           error={comparisonError}
           confidenceThreshold={confidenceThreshold}
           selectedRegionId={selectedRegionId}
           onThresholdChange={setConfidenceThreshold}
           onSelectRegion={handleSelectRegion}
+          onRetryComparison={handleRunComparison}
         />
       </div>
     </div>

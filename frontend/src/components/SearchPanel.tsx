@@ -3,6 +3,8 @@ import {
   AlertCircle,
   ArrowLeftRight,
   Calendar,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   Crosshair,
   ImageOff,
@@ -11,7 +13,7 @@ import {
   Play,
   RotateCcw,
   Search,
-  Sparkles,
+  SlidersHorizontal,
 } from 'lucide-react'
 import type { BoundingBox, SatelliteScene, SearchFilters } from '../types'
 import { formatBboxDetailed, formatBboxShort } from '../utils/geo'
@@ -50,7 +52,7 @@ function SceneThumbnail({ url, alt }: { url: string | null; alt: string }) {
 
   if (!url || failed) {
     return (
-      <div className="flex h-16 w-20 shrink-0 items-center justify-center rounded border border-slate-800 bg-slate-950 text-slate-600">
+      <div className="flex h-16 w-20 shrink-0 items-center justify-center rounded-md bg-slate-900 text-slate-600">
         <ImageOff className="h-4 w-4" />
       </div>
     )
@@ -61,13 +63,13 @@ function SceneThumbnail({ url, alt }: { url: string | null; alt: string }) {
       src={url}
       alt={alt}
       onError={() => setFailedUrl(url)}
-      className="h-16 w-20 shrink-0 rounded border border-slate-700/80 bg-slate-950 object-cover"
+      className="h-16 w-20 shrink-0 rounded-md bg-slate-900 object-cover ring-1 ring-slate-700/60"
     />
   )
 }
 
 function formatAoiLabel(bbox: BoundingBox): string {
-  return `${bbox[1].toFixed(2)}°..${bbox[3].toFixed(2)}°N, ${bbox[0].toFixed(2)}°..${bbox[2].toFixed(2)}°E`
+  return `${bbox[1].toFixed(2)}°–${bbox[3].toFixed(2)}°N, ${bbox[0].toFixed(2)}°–${bbox[2].toFixed(2)}°E`
 }
 
 export function SearchPanel({
@@ -90,6 +92,8 @@ export function SearchPanel({
   onRunComparison,
   onCaptureMapAoi,
 }: SearchPanelProps) {
+  const [filtersOpen, setFiltersOpen] = useState<boolean>(false)
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
     onSearch()
@@ -113,178 +117,220 @@ export function SearchPanel({
     onSearch(next)
   }
 
+  const activeFilterCount =
+    (filters.startDate ? 1 : 0) +
+    (filters.endDate ? 1 : 0) +
+    (filters.aoiEnabled ? 1 : 0)
+
+  const hasAnySearchOrFilter =
+    Boolean(filters.query.trim()) || activeFilterCount > 0
+
   const sameSceneSelected = Boolean(t1Scene && t2Scene && t1Scene.id === t2Scene.id)
 
   return (
-    <aside className="flex w-full shrink-0 flex-col border-b border-slate-800/90 bg-slate-900/75 lg:h-full lg:w-[336px] lg:border-r lg:border-b-0">
-      {/* Header & Search Form */}
-      <div className="border-b border-slate-800/90 p-3.5">
-        <div className="mb-2.5 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-slate-200 uppercase">
-            <Search className="h-3.5 w-3.5 text-cyan-400" />
-            <h2>Scene Search</h2>
+    <aside className="flex w-full shrink-0 flex-col border-b border-slate-800/70 bg-slate-900/50 lg:h-full lg:w-[340px] lg:border-r lg:border-b-0">
+      {/* 1. Prominent Natural-Language Search */}
+      <div className="space-y-3 border-b border-slate-800/70 p-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-100">Find Imagery</h2>
+            <p className="text-xs text-slate-400">
+              Search scenes by land cover, location, or feature
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={onResetFilters}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
-            title="Reset search query and filters"
-          >
-            <RotateCcw className="h-3 w-3" />
-            Reset
-          </button>
+          {hasAnySearchOrFilter && (
+            <button
+              type="button"
+              onClick={onResetFilters}
+              title="Clear search query and all active filters"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Clear
+            </button>
+          )}
         </div>
 
-        <form onSubmit={handleSubmit} className="flex gap-1.5">
-          <input
-            type="text"
-            value={filters.query}
-            onChange={(e) => onFiltersChange({ ...filters, query: e.target.value })}
-            placeholder="Describe land cover or change..."
-            aria-label="Natural-language satellite scene search"
-            className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
-          />
+        <form onSubmit={handleSubmit} className="flex gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-slate-500" />
+            <input
+              type="text"
+              value={filters.query}
+              onChange={(e) => onFiltersChange({ ...filters, query: e.target.value })}
+              placeholder="Describe what you want to find..."
+              aria-label="Search satellite imagery"
+              className="w-full rounded-lg border border-slate-700/90 bg-slate-950 py-2 pr-3 pl-8 text-sm text-slate-100 placeholder-slate-500 transition-colors focus:border-cyan-400 focus:outline-none"
+            />
+          </div>
           <button
             type="submit"
             disabled={loading}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-300 transition-colors hover:bg-cyan-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+            title="Search indexed satellite imagery"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-cyan-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+            {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
             Search
           </button>
         </form>
 
-        {/* Example Query Chips */}
-        <div className="mt-2.5">
-          <div className="mb-1 flex items-center gap-1 text-[10px] font-medium tracking-wide text-slate-400 uppercase">
-            <Sparkles className="h-3 w-3 text-slate-500" />
-            <span>Examples</span>
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {EXAMPLE_SEARCH_QUERIES.map((example) => {
-              const active = filters.query.trim().toLowerCase() === example.toLowerCase()
-              return (
-                <button
-                  key={example}
-                  type="button"
-                  onClick={() => handleExampleClick(example)}
-                  className={`rounded border px-2 py-0.5 text-[11px] transition-colors ${
-                    active
-                      ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
-                      : 'border-slate-700/80 bg-slate-950/70 text-slate-300 hover:border-slate-600 hover:text-slate-100'
-                  }`}
-                >
-                  {example}
-                </button>
-              )
-            })}
-          </div>
+        {/* Example Query Pills */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-slate-500">Try:</span>
+          {EXAMPLE_SEARCH_QUERIES.map((example) => {
+            const active = filters.query.trim().toLowerCase() === example.toLowerCase()
+            return (
+              <button
+                key={example}
+                type="button"
+                onClick={() => handleExampleClick(example)}
+                title={`Search for "${example}"`}
+                className={`rounded-full px-2.5 py-0.5 text-xs transition-colors ${
+                  active
+                    ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/50'
+                    : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-slate-100'
+                }`}
+              >
+                {example}
+              </button>
+            )
+          })}
         </div>
 
-        {/* Temporal & AOI Filters */}
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <label className="block">
-            <span className="mb-1 flex items-center gap-1 text-[10px] font-medium text-slate-400 uppercase">
-              <Calendar className="h-3 w-3" />
-              Start Date
+        {/* Collapsible Filters Section (Date & Area of Interest) */}
+        <div className="rounded-lg bg-slate-950/60 ring-1 ring-slate-800/80">
+          <button
+            type="button"
+            onClick={() => setFiltersOpen((prev) => !prev)}
+            aria-expanded={filtersOpen}
+            className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium text-slate-300 transition-colors hover:text-slate-100"
+          >
+            <span className="inline-flex items-center gap-2">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
+              <span>Filters</span>
+              {activeFilterCount > 0 && (
+                <span className="rounded-full bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
+                  {activeFilterCount} active
+                </span>
+              )}
             </span>
-            <input
-              type="date"
-              value={filters.startDate}
-              onChange={(e) => handleDateChange('startDate', e.target.value)}
-              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 focus:border-cyan-500 focus:outline-none"
-            />
-          </label>
-          <label className="block">
-            <span className="mb-1 flex items-center gap-1 text-[10px] font-medium text-slate-400 uppercase">
-              <Calendar className="h-3 w-3" />
-              End Date
-            </span>
-            <input
-              type="date"
-              value={filters.endDate}
-              onChange={(e) => handleDateChange('endDate', e.target.value)}
-              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 focus:border-cyan-500 focus:outline-none"
-            />
-          </label>
-        </div>
+            {filtersOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+            )}
+          </button>
 
-        {/* AOI Bounding-Box Filter */}
-        <div className="mt-2.5 rounded border border-slate-800 bg-slate-950/70 p-2">
-          <div className="flex items-center justify-between gap-2">
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">
-              <input
-                type="checkbox"
-                checked={filters.aoiEnabled}
-                onChange={handleAoiToggle}
-                className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 accent-cyan-500"
-              />
-              <span className="font-medium">AOI Bounding Box</span>
-            </label>
-            <button
-              type="button"
-              disabled={!canCaptureMapAoi}
-              onClick={onCaptureMapAoi}
-              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300 transition-colors hover:border-cyan-500/50 hover:text-cyan-300 disabled:cursor-not-allowed disabled:opacity-40"
-              title="Set AOI filter to current map viewport bounds"
-            >
-              <Crosshair className="h-2.5 w-2.5" />
-              Use Map View
-            </button>
-          </div>
-          <div className="mt-1 font-mono text-[10px] text-slate-400">
-            {filters.aoiEnabled ? formatAoiLabel(filters.aoiBbox) : 'Global search (AOI filter disabled)'}
-          </div>
+          {filtersOpen && (
+            <div className="space-y-3 border-t border-slate-800/80 p-3">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span className="mb-1 flex items-center gap-1 text-[11px] font-medium text-slate-400">
+                    <Calendar className="h-3 w-3" />
+                    From date
+                  </span>
+                  <input
+                    type="date"
+                    value={filters.startDate}
+                    onChange={(e) => handleDateChange('startDate', e.target.value)}
+                    className="w-full rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1.5 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 flex items-center gap-1 text-[11px] font-medium text-slate-400">
+                    <Calendar className="h-3 w-3" />
+                    To date
+                  </span>
+                  <input
+                    type="date"
+                    value={filters.endDate}
+                    onChange={(e) => handleDateChange('endDate', e.target.value)}
+                    className="w-full rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1.5 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-1.5 rounded-md bg-slate-900/70 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    className="flex cursor-pointer items-center gap-2 text-xs text-slate-200"
+                    title="Only show satellite scenes inside the selected geographic area"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={filters.aoiEnabled}
+                      onChange={handleAoiToggle}
+                      className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 accent-cyan-400"
+                    />
+                    <span>Area of interest</span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={!canCaptureMapAoi}
+                    onClick={onCaptureMapAoi}
+                    title="Use the area currently visible on the map as the search filter"
+                    className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-700 hover:text-cyan-300 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Crosshair className="h-3 w-3" />
+                    Use map view
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  {filters.aoiEnabled
+                    ? `Filtered to ${formatAoiLabel(filters.aoiBbox)}`
+                    : 'Searching all regions'}
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Active Bi-Temporal Pair Bar */}
-      <div className="border-b border-slate-800/90 bg-slate-950/60 px-3.5 py-2.5">
-        <div className="mb-1.5 flex items-center justify-between">
-          <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-            Bi-Temporal Pair
-          </span>
+      {/* 2. Before & After Comparison Selection */}
+      <div className="space-y-2.5 border-b border-slate-800/70 bg-slate-950/35 px-4 py-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-slate-200">Dates to Compare</span>
           <button
             type="button"
             disabled={!t1Scene || !t2Scene}
             onClick={onSwapPair}
-            className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-cyan-300 disabled:opacity-40"
-            title="Swap Before (T1) and After (T2)"
+            title="Swap Before and After scenes"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs text-slate-400 transition-colors hover:bg-slate-800 hover:text-cyan-300 disabled:opacity-40"
           >
             <ArrowLeftRight className="h-3 w-3" />
-            Swap T1/T2
+            Swap
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-          <div className="rounded border border-amber-500/30 bg-amber-500/5 px-2 py-1">
-            <div className="text-[9px] font-semibold tracking-wider text-amber-400 uppercase">
-              Before (T1)
+        <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-lg bg-amber-500/8 px-2.5 py-2 ring-1 ring-amber-500/25">
+            <div className="text-[10px] font-semibold tracking-wide text-amber-300 uppercase">
+              Before
             </div>
-            <div className="truncate font-mono text-[11px] text-slate-200">
-              {t1Scene ? t1Scene.acquisitionDate : 'Not set'}
+            <div className="mt-0.5 truncate text-xs font-medium text-slate-100">
+              {t1Scene ? t1Scene.acquisitionDate : 'Not chosen'}
             </div>
-            <div className="truncate text-[10px] text-slate-400">
-              {t1Scene ? t1Scene.id : 'Select a scene'}
+            <div className="truncate text-[11px] text-slate-400" title={t1Scene?.id}>
+              {t1Scene ? t1Scene.locationName : 'Pick from results'}
             </div>
           </div>
 
-          <div className="rounded border border-cyan-500/30 bg-cyan-500/5 px-2 py-1">
-            <div className="text-[9px] font-semibold tracking-wider text-cyan-400 uppercase">
-              After (T2)
+          <div className="rounded-lg bg-cyan-500/8 px-2.5 py-2 ring-1 ring-cyan-500/25">
+            <div className="text-[10px] font-semibold tracking-wide text-cyan-300 uppercase">
+              After
             </div>
-            <div className="truncate font-mono text-[11px] text-slate-200">
-              {t2Scene ? t2Scene.acquisitionDate : 'Not set'}
+            <div className="mt-0.5 truncate text-xs font-medium text-slate-100">
+              {t2Scene ? t2Scene.acquisitionDate : 'Not chosen'}
             </div>
-            <div className="truncate text-[10px] text-slate-400">
-              {t2Scene ? t2Scene.id : 'Select a scene'}
+            <div className="truncate text-[11px] text-slate-400" title={t2Scene?.id}>
+              {t2Scene ? t2Scene.locationName : 'Pick from results'}
             </div>
           </div>
         </div>
 
         {sameSceneSelected && (
-          <p className="mt-1.5 text-[10px] text-amber-400">
-            Select two different acquisition dates for Before and After comparison.
+          <p className="text-xs text-amber-300">
+            Choose two different dates for Before and After to detect changes.
           </p>
         )}
 
@@ -292,48 +338,62 @@ export function SearchPanel({
           type="button"
           disabled={!t1Scene || !t2Scene || sameSceneSelected || comparisonLoading}
           onClick={onRunComparison}
-          className="mt-2 flex w-full items-center justify-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-45"
+          title="Detect changes between the selected Before and After scenes"
+          className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/40 transition-colors hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-45"
         >
           {comparisonLoading ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (
             <Play className="h-3.5 w-3.5" />
           )}
-          Run Change Comparison
+          {comparisonLoading ? 'Analyzing Changes...' : 'Compare Dates'}
         </button>
       </div>
 
-      {/* Results Header */}
-      <div className="flex items-center justify-between border-b border-slate-800/70 px-3.5 py-2 text-[11px] text-slate-400">
-        <span>
-          {loading ? 'Searching index...' : `${results.length} matching scene${results.length === 1 ? '' : 's'}`}
+      {/* 3. Search Results */}
+      <div className="flex items-center justify-between px-4 pt-3 pb-1.5 text-xs text-slate-400">
+        <span className="font-medium text-slate-300">
+          {loading
+            ? 'Searching imagery...'
+            : `${results.length} Scene${results.length === 1 ? '' : 's'} Found`}
         </span>
       </div>
 
-      {/* Scrollable Results List */}
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-4 pt-1 pb-4">
         {error && (
-          <div className="rounded border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-200">
+          <div className="rounded-lg bg-rose-500/10 p-3 text-xs text-rose-200 ring-1 ring-rose-500/30">
             <div className="flex items-start gap-2">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-              <span>{error}</span>
+              <div className="space-y-2">
+                <p className="leading-relaxed">{error}</p>
+                <button
+                  type="button"
+                  onClick={() => onSearch()}
+                  className="rounded-md bg-rose-500/20 px-2.5 py-1 text-xs font-medium text-rose-200 transition-colors hover:bg-rose-500/30"
+                >
+                  Retry search
+                </button>
+              </div>
             </div>
           </div>
         )}
 
         {!loading && !error && results.length === 0 && (
-          <div className="rounded border border-dashed border-slate-800 bg-slate-950/40 p-4 text-center">
-            <p className="text-xs font-medium text-slate-300">No matching satellite scenes</p>
-            <p className="mt-1 text-[11px] text-slate-500">
-              Try broadening the date range, disabling the AOI filter, or choosing an example query.
+          <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/40 p-5 text-center">
+            <Search className="mx-auto mb-2 h-5 w-5 text-slate-600" />
+            <p className="text-xs font-medium text-slate-200">No matching scenes found</p>
+            <p className="mt-1 text-xs leading-relaxed text-slate-400">
+              Try a broader description, widen your date range, or turn off the area filter.
             </p>
-            <button
-              type="button"
-              onClick={onResetFilters}
-              className="mt-3 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200 hover:border-cyan-500/50 hover:text-cyan-300"
-            >
-              Reset all filters
-            </button>
+            {hasAnySearchOrFilter && (
+              <button
+                type="button"
+                onClick={onResetFilters}
+                className="mt-3 rounded-md bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-700 hover:text-cyan-300"
+              >
+                Reset search &amp; filters
+              </button>
+            )}
           </div>
         )}
 
@@ -341,6 +401,10 @@ export function SearchPanel({
           const isSelected = scene.id === selectedSceneId
           const isT1 = t1Scene?.id === scene.id
           const isT2 = t2Scene?.id === scene.id
+          const primaryTitle =
+            scene.locationName && scene.locationName !== scene.id
+              ? scene.locationName
+              : scene.id
 
           return (
             <div
@@ -354,41 +418,48 @@ export function SearchPanel({
                   onSelectScene(scene)
                 }
               }}
-              className={`group cursor-pointer rounded-md border p-2.5 transition-colors focus:ring-1 focus:ring-cyan-500 focus:outline-none ${
+              className={`cursor-pointer rounded-lg p-3 transition-all focus:ring-2 focus:ring-cyan-400/70 focus:outline-none ${
                 isSelected
-                  ? 'border-cyan-500/70 bg-slate-800/80'
-                  : 'border-slate-800 bg-slate-950/75 hover:border-slate-700 hover:bg-slate-900'
+                  ? 'bg-slate-800/85 ring-1 ring-cyan-400/70'
+                  : 'bg-slate-950/70 ring-1 ring-slate-800/80 hover:bg-slate-900 hover:ring-slate-700'
               }`}
             >
-              <div className="flex gap-2.5">
-                <SceneThumbnail url={scene.thumbnailUrl} alt={scene.id} />
+              <div className="flex gap-3">
+                <SceneThumbnail url={scene.thumbnailUrl} alt={primaryTitle} />
 
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-start justify-between gap-1.5">
-                    <div className="truncate font-mono text-[11px] font-semibold text-slate-100" title={scene.id}>
-                      {scene.id}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="truncate text-xs font-semibold text-slate-100" title={scene.id}>
+                      {primaryTitle}
                     </div>
-                    <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-300">
-                      {Math.round(scene.similarityScore * 100)}%
+                    <span
+                      className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300"
+                      title="Semantic match similarity score"
+                    >
+                      {Math.round(scene.similarityScore * 100)}% match
                     </span>
                   </div>
 
-                  <div className="mt-0.5 truncate text-[11px] text-slate-300">{scene.locationName}</div>
+                  <div className="mt-0.5 truncate font-mono text-[11px] text-slate-400" title={scene.id}>
+                    {scene.id}
+                  </div>
 
-                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-400">
-                    <span className="inline-flex items-center gap-1 font-mono text-slate-300">
+                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300">
+                    <span className="inline-flex items-center gap-1" title="Acquisition date">
                       <Calendar className="h-3 w-3 text-slate-500" />
                       {scene.acquisitionDate}
                     </span>
-                    <span className="inline-flex items-center gap-1 font-mono">
+                    <span className="inline-flex items-center gap-1" title="Cloud cover percentage">
                       <Cloud className="h-3 w-3 text-slate-500" />
-                      {scene.cloudCoverPct !== null ? `${scene.cloudCoverPct.toFixed(1)}%` : 'N/A'}
+                      {scene.cloudCoverPct !== null
+                        ? `${scene.cloudCoverPct.toFixed(0)}% cloud`
+                        : 'Cloud N/A'}
                     </span>
                   </div>
 
                   <div
-                    className="mt-1 flex items-center gap-1 truncate font-mono text-[10px] text-slate-500"
-                    title={formatBboxDetailed(scene.bbox)}
+                    className="mt-1 flex items-center gap-1 truncate text-[11px] text-slate-500"
+                    title={`Bounds: ${formatBboxDetailed(scene.bbox)}`}
                   >
                     <MapPin className="h-3 w-3 shrink-0 text-slate-600" />
                     <span className="truncate">{formatBboxShort(scene.bbox)}</span>
@@ -396,35 +467,37 @@ export function SearchPanel({
                 </div>
               </div>
 
-              {/* Assignment & Selection Footer */}
-              <div className="mt-2 flex items-center justify-between border-t border-slate-800/80 pt-2">
-                <div className="flex items-center gap-1 text-[10px] text-slate-500">
-                  <span>{scene.sensor}</span>
-                  {isSelected && <span className="text-cyan-400">• Focused</span>}
-                </div>
+              {/* Role Assignment Actions */}
+              <div className="mt-2.5 flex items-center justify-between border-t border-slate-800/70 pt-2">
+                <span className="text-[11px] text-slate-500">
+                  {scene.sensor}
+                  {isSelected ? ' • Viewing on map' : ''}
+                </span>
 
-                <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
                     onClick={() => onAssignT1(scene)}
-                    className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                    title="Use this scene as the Before (earlier) image"
+                    className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                       isT1
-                        ? 'border-amber-400 bg-amber-500/20 text-amber-300'
-                        : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-amber-500/50 hover:text-amber-300'
+                        ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/70'
+                        : 'bg-slate-900 text-slate-400 ring-1 ring-slate-700/80 hover:text-amber-300'
                     }`}
                   >
-                    {isT1 ? 'T1 ✓' : 'Set T1'}
+                    {isT1 ? '✓ Before' : 'Before'}
                   </button>
                   <button
                     type="button"
                     onClick={() => onAssignT2(scene)}
-                    className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                    title="Use this scene as the After (later) image"
+                    className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                       isT2
-                        ? 'border-cyan-400 bg-cyan-500/20 text-cyan-300'
-                        : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-cyan-500/50 hover:text-cyan-300'
+                        ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-400/70'
+                        : 'bg-slate-900 text-slate-400 ring-1 ring-slate-700/80 hover:text-cyan-300'
                     }`}
                   >
-                    {isT2 ? 'T2 ✓' : 'Set T2'}
+                    {isT2 ? '✓ After' : 'After'}
                   </button>
                 </div>
               </div>

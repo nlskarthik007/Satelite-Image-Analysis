@@ -79,7 +79,7 @@ function MapBoundsSynchronizer({
   useEffect(() => {
     if (!targetBounds) return
     map.fitBounds(targetBounds, {
-      padding: [36, 36],
+      padding: [40, 40],
       maxZoom: 15,
       animate: true,
     })
@@ -121,7 +121,7 @@ export function MapViewport({
 }: MapViewportProps) {
   const [basemapMode, setBasemapMode] = useState<BasemapMode>('satellite')
   const [analyzedLayer, setAnalyzedLayer] = useState<AnalyzedImageLayerMode>('after')
-  const [sceneOverlayOpacity, setSceneOverlayOpacity] = useState<number>(0.88)
+  const [sceneOverlayOpacity, setSceneOverlayOpacity] = useState<number>(0.9)
 
   const activeImageBounds = useMemo<LeafletBoundsTuple | null>(() => {
     const bbox = comparison?.bounds ?? selectedScene?.bbox ?? t2Scene?.bbox ?? t1Scene?.bbox ?? null
@@ -156,25 +156,24 @@ export function MapViewport({
     }
   }, [comparison, confidenceThreshold])
 
-  const totalFeatureCount = comparison?.geojson?.features.length ?? 0
   const visibleFeatureCount = filteredGeoJson?.features.length ?? 0
 
   const styleFeature = (feature?: ChangeFeature): PathOptions => {
     const isSelected = feature?.properties.regionId === selectedRegionId
     const conf = feature?.properties.confidence ?? 0.5
-    const baseFillOpacity = Math.max(0.08, geoJsonOpacity * 0.45)
+    const baseFillOpacity = Math.max(0.1, geoJsonOpacity * 0.42)
 
     if (isSelected) {
       return {
-        color: '#f59e0b',
-        weight: 3,
-        opacity: Math.min(1, geoJsonOpacity + 0.15),
+        color: '#fbbf24',
+        weight: 3.5,
+        opacity: 1,
         fillColor: '#f59e0b',
-        fillOpacity: Math.min(0.75, baseFillOpacity + 0.18),
+        fillOpacity: Math.min(0.75, baseFillOpacity + 0.22),
       }
     }
 
-    const color = conf >= 0.85 ? '#22d3ee' : conf >= 0.65 ? '#38bdf8' : '#94a3b8'
+    const color = conf >= 0.8 ? '#22d3ee' : '#38bdf8'
     return {
       color,
       weight: 1.75,
@@ -186,11 +185,12 @@ export function MapViewport({
 
   const handleEachFeature = (feature: ChangeFeature, layer: Layer) => {
     const { regionId, classification, confidence } = feature.properties
-    const confLabel = confidence !== null ? `${Math.round(confidence * 100)}%` : 'N/A'
+    const confLabel = confidence !== null ? `Confidence: ${Math.round(confidence * 100)}%` : 'Confidence N/A'
     layer.bindTooltip(
-      `<div style="font-family: ui-monospace, monospace; font-size: 11px;">
+      `<div style="font-size: 12px; line-height: 1.4;">
         <strong>${regionId}</strong><br/>
-        ${classification ?? 'Unclassified'} (${confLabel})
+        <span>${classification ?? 'Detected Change'}</span><br/>
+        <span style="color: #94a3b8;">${confLabel}</span>
       </div>`,
       { sticky: true, direction: 'top' },
     )
@@ -205,22 +205,19 @@ export function MapViewport({
 
   return (
     <div className="relative flex h-full w-full flex-col bg-slate-950">
-      {/* Top Map Layer Controls HUD */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/90 px-3 py-2 text-xs">
-        {/* Left: Basemap vs Analyzed Imagery Separation */}
+      {/* Compact Grouped Map Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-slate-900/75 px-3.5 py-2 text-xs">
+        {/* Imagery Group */}
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5" title="Switch background map style">
             <Globe className="h-3.5 w-3.5 text-slate-400" />
-            <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-              Basemap
-            </span>
-            <div className="flex overflow-hidden rounded border border-slate-700 bg-slate-950">
+            <div className="flex overflow-hidden rounded-md bg-slate-950 p-0.5 ring-1 ring-slate-800">
               <button
                 type="button"
                 onClick={() => setBasemapMode('satellite')}
-                className={`px-2 py-0.5 text-[11px] transition-colors ${
+                className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
                   basemapMode === 'satellite'
-                    ? 'bg-slate-700 text-slate-100'
+                    ? 'bg-slate-800 text-slate-100'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -229,41 +226,40 @@ export function MapViewport({
               <button
                 type="button"
                 onClick={() => setBasemapMode('dark')}
-                className={`px-2 py-0.5 text-[11px] transition-colors ${
+                className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
                   basemapMode === 'dark'
-                    ? 'bg-slate-700 text-slate-100'
+                    ? 'bg-slate-800 text-slate-100'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Dark Ref
+                Dark Map
               </button>
             </div>
           </div>
 
-          <div className="h-4 w-px bg-slate-800" />
-
-          <div className="flex items-center gap-1.5">
+          <div
+            className="flex items-center gap-2"
+            title="Show the selected Before or After satellite scene on top of the basemap"
+          >
             <Layers className="h-3.5 w-3.5 text-cyan-400" />
-            <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-              Scene Layer
-            </span>
-            <div className="flex overflow-hidden rounded border border-slate-700 bg-slate-950">
+            <span className="text-[11px] font-medium text-slate-400">Imagery:</span>
+            <div className="flex overflow-hidden rounded-md bg-slate-950 p-0.5 ring-1 ring-slate-800">
               {(['none', 'before', 'after'] as const).map((mode) => (
                 <button
                   key={mode}
                   type="button"
                   onClick={() => setAnalyzedLayer(mode)}
-                  className={`px-2 py-0.5 text-[11px] capitalize transition-colors ${
+                  className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
                     analyzedLayer === mode
                       ? mode === 'before'
-                        ? 'bg-amber-500/25 text-amber-300'
+                        ? 'bg-amber-500/20 text-amber-300'
                         : mode === 'after'
-                          ? 'bg-cyan-500/25 text-cyan-300'
-                          : 'bg-slate-700 text-slate-100'
+                          ? 'bg-cyan-500/20 text-cyan-300'
+                          : 'bg-slate-800 text-slate-100'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  {mode === 'before' ? 'Before (T1)' : mode === 'after' ? 'After (T2)' : 'Off'}
+                  {mode === 'before' ? 'Before' : mode === 'after' ? 'After' : 'Off'}
                 </button>
               ))}
             </div>
@@ -275,36 +271,40 @@ export function MapViewport({
                 step={0.05}
                 value={sceneOverlayOpacity}
                 onChange={(e) => setSceneOverlayOpacity(Number(e.target.value))}
-                aria-label="Analyzed scene overlay opacity"
-                title={`Scene overlay opacity: ${Math.round(sceneOverlayOpacity * 100)}%`}
-                className="w-14 accent-cyan-400"
+                aria-label="Scene image opacity"
+                title={`Scene image opacity: ${Math.round(sceneOverlayOpacity * 100)}%`}
+                className="w-16 accent-cyan-400"
               />
             )}
           </div>
         </div>
 
-        {/* Right: GeoJSON Change Overlay Controls & Fit Bounds */}
+        {/* Changes Overlay & View Controls */}
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
             onClick={() => onToggleGeoJsonOverlay(!showGeoJsonOverlay)}
-            className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+            title="Show or hide detected change regions on the map"
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
               showGeoJsonOverlay
-                ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
-                : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200'
+                ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/40'
+                : 'bg-slate-950 text-slate-400 ring-1 ring-slate-800 hover:text-slate-200'
             }`}
           >
-            {showGeoJsonOverlay ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-            Change Polygons
-            {totalFeatureCount > 0 && (
-              <span className="font-mono text-[10px] opacity-80">
-                ({visibleFeatureCount}/{totalFeatureCount})
+            {showGeoJsonOverlay ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+            <span>Changes</span>
+            {visibleFeatureCount > 0 && (
+              <span className="rounded-full bg-slate-900/80 px-1.5 py-0.2 text-[10px] font-semibold">
+                {visibleFeatureCount}
               </span>
             )}
           </button>
 
-          <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
-            <span className="text-[10px] text-slate-400 uppercase">Opacity</span>
+          <label
+            className="flex items-center gap-2 text-[11px] text-slate-400"
+            title="Adjust transparency of change polygons"
+          >
+            <span>Opacity</span>
             <input
               type="range"
               min={0}
@@ -314,9 +314,9 @@ export function MapViewport({
               disabled={!showGeoJsonOverlay}
               onChange={(e) => onGeoJsonOpacityChange(Number(e.target.value))}
               aria-label="Change overlay opacity"
-              className="w-20 accent-cyan-400 disabled:opacity-40"
+              className="w-20 accent-cyan-400 disabled:opacity-35"
             />
-            <span className="w-8 font-mono text-[10px] text-slate-300">
+            <span className="w-8 font-mono text-[11px] text-slate-300">
               {Math.round(geoJsonOpacity * 100)}%
             </span>
           </label>
@@ -325,19 +325,19 @@ export function MapViewport({
             type="button"
             disabled={!activeImageBounds}
             onClick={onRequestFitBounds}
-            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-cyan-500/50 hover:text-cyan-300 disabled:opacity-40"
-            title="Fit map to active scene bounds"
+            title="Center and zoom map to the active scene bounds"
+            className="inline-flex items-center gap-1.5 rounded-md bg-slate-800/90 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-700 hover:text-cyan-300 disabled:opacity-40"
           >
-            <Maximize2 className="h-3 w-3" />
-            Fit Bounds
+            <Maximize2 className="h-3.5 w-3.5" />
+            Center
           </button>
         </div>
       </div>
 
-      {/* Warning banner for invalid/missing GeoJSON or missing scene image */}
+      {/* Warning banner for invalid/missing GeoJSON */}
       {comparison?.geojsonWarning && (
-        <div className="flex items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+        <div className="flex items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
           <span>{comparison.geojsonWarning}</span>
         </div>
       )}
@@ -356,7 +356,7 @@ export function MapViewport({
             onMapBoundsChange={onMapBoundsChange}
           />
 
-          {/* Basemap Tile Layer (Conceptually separate from analyzed imagery) */}
+          {/* Background Basemap */}
           <TileLayer
             key={basemapMode}
             url={basemapMode === 'satellite' ? SATELLITE_BASEMAP_URL : DARK_BASEMAP_URL}
@@ -364,7 +364,7 @@ export function MapViewport({
             maxZoom={19}
           />
 
-          {/* AOI Bounding Box Filter Indicator */}
+          {/* Area of Interest Filter Box */}
           {aoiEnabled && (
             <Rectangle
               bounds={bboxToLeafletBounds(aoiBbox)}
@@ -373,10 +373,10 @@ export function MapViewport({
                 weight: 1.5,
                 dashArray: '6 4',
                 fill: false,
-                opacity: 0.75,
+                opacity: 0.8,
               }}
             >
-              <Tooltip sticky>Active AOI Search Filter</Tooltip>
+              <Tooltip sticky>Search Area of Interest</Tooltip>
             </Rectangle>
           )}
 
@@ -402,9 +402,9 @@ export function MapViewport({
                 }}
               >
                 <Tooltip sticky>
-                  <div className="font-mono text-[11px]">
-                    <div>{scene.id}</div>
-                    <div>
+                  <div className="text-xs">
+                    <div className="font-semibold">{scene.locationName || scene.id}</div>
+                    <div className="text-slate-400">
                       {scene.acquisitionDate} • {formatBboxShort(scene.bbox)}
                     </div>
                   </div>
@@ -413,7 +413,7 @@ export function MapViewport({
             )
           })}
 
-          {/* Analyzed Satellite Scene ImageOverlay (T1 or T2) */}
+          {/* Analyzed Satellite Scene ImageOverlay (Before or After) */}
           {activeImageUrl && activeImageBounds && (
             <ImageOverlay
               key={`${analyzedLayer}-${activeImageUrl.slice(0, 64)}`}
@@ -423,7 +423,7 @@ export function MapViewport({
             />
           )}
 
-          {/* GeoJSON Change Detection Overlay */}
+          {/* Detected Change Polygons */}
           {showGeoJsonOverlay && filteredGeoJson && (
             <GeoJSON
               key={geoJsonLayerKey}
@@ -436,22 +436,19 @@ export function MapViewport({
           )}
         </MapContainer>
 
-        {/* Bottom-Left Map Legend Overlay */}
-        <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex flex-wrap items-center gap-3 rounded border border-slate-700/80 bg-slate-950/85 px-2.5 py-1.5 font-mono text-[10px] text-slate-300 backdrop-blur-xs">
+        {/* Clean Bottom-Left Legend Pill */}
+        <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex flex-wrap items-center gap-3 rounded-lg bg-slate-950/85 px-3 py-1.5 text-[11px] text-slate-300 ring-1 ring-slate-800/90 backdrop-blur-xs">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-xs bg-amber-400" />
-            Selected / T1
+            <span className="h-2.5 w-2.5 rounded-xs bg-amber-400" />
+            Selected / Before
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-xs bg-cyan-400" />
-            Change ≥ 85% / T2
+            <span className="h-2.5 w-2.5 rounded-xs bg-cyan-400" />
+            High-confidence change
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-xs bg-sky-400" />
-            Change ≥ 65%
-          </span>
-          <span className="text-slate-500">
-            Thresh: {confidenceThreshold.toFixed(2)}
+            <span className="h-2.5 w-2.5 rounded-xs bg-sky-400" />
+            Moderate change
           </span>
         </div>
       </div>
