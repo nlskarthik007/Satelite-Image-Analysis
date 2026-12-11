@@ -57,17 +57,41 @@ interface MapViewportProps {
 
 const PICK_TILE_HALF_SPAN_DEG = 0.012
 
+function buildPickBbox(lat: number, lng: number): BoundingBox {
+  return [
+    Number((lng - PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
+    Number((lat - PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
+    Number((lng + PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
+    Number((lat + PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
+  ]
+}
+
+function getCategoryColor(feature?: ChangeFeature): string {
+  switch (feature?.properties.category) {
+    case 'infrastructure':
+      return '#ef4444'
+    case 'vegetation_loss':
+      return '#f59e0b'
+    case 'vegetation_gain':
+      return '#10b981'
+    default:
+      return '#38bdf8'
+  }
+}
+
 function MapBoundsSynchronizer({
   targetBounds,
   fitRequestToken,
   pickTileMode,
   onMapBoundsChange,
+  onPickHoverChange,
   onPickMapTile,
 }: {
   targetBounds: LeafletBoundsTuple | null
   fitRequestToken: number
   pickTileMode: boolean
   onMapBoundsChange: (bbox: BoundingBox) => void
+  onPickHoverChange: (bbox: BoundingBox | null) => void
   onPickMapTile: (bbox: BoundingBox) => void
 }) {
   const map = useMap()
@@ -82,16 +106,18 @@ function MapBoundsSynchronizer({
         Number(b.getNorth().toFixed(4)),
       ])
     },
+    mousemove(e) {
+      if (!pickTileMode) return
+      onPickHoverChange(buildPickBbox(e.latlng.lat, e.latlng.lng))
+    },
+    mouseout() {
+      if (!pickTileMode) return
+      onPickHoverChange(null)
+    },
     click(e) {
       if (!pickTileMode) return
-      const { lat, lng } = e.latlng
-      const bbox: BoundingBox = [
-        Number((lng - PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
-        Number((lat - PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
-        Number((lng + PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
-        Number((lat + PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
-      ]
-      onPickMapTile(bbox)
+      onPickHoverChange(null)
+      onPickMapTile(buildPickBbox(e.latlng.lat, e.latlng.lng))
     },
   })
 
@@ -143,11 +169,18 @@ export function MapViewport({
   const [analyzedLayer, setAnalyzedLayer] = useState<AnalyzedImageLayerMode>('after')
   const [sceneOverlayOpacity, setSceneOverlayOpacity] = useState<number>(0.9)
   const [pickTileMode, setPickTileMode] = useState<boolean>(false)
+  const [hoverPickBbox, setHoverPickBbox] = useState<BoundingBox | null>(null)
 
   useEffect(() => {
-    if (!pickTileMode) return
+    if (!pickTileMode) {
+      setHoverPickBbox(null)
+      return
+    }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPickTileMode(false)
+      if (e.key === 'Escape') {
+        setPickTileMode(false)
+        setHoverPickBbox(null)
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -188,22 +221,56 @@ export function MapViewport({
 
   const visibleFeatureCount = filteredGeoJson?.features.length ?? 0
 
+  const uniqueFootprints = useMemo(() => {
+    const groups = new Map<
+      string,
+      { locationKey: string; representative: SatelliteScene; bbox: BoundingBox; count: number; hasT1: boolean; hasT2: boolean; isSelected: boolean }
+    >()
+    for (const scene of scenes) {
+      if (!scene.bbox) continue
+      const key = `${scene.locationKey}::${scene.bbox.join(',')}`
+      const isT1 = t1Scene?.id === scene.id
+      const isT2 = t2Scene?.id === scene.id
+      const isSelected = selectedScene?.id === scene.id
+      const existing = groups.get(key)
+      if (!existing) {
+        groups.set(key, {
+          locationKey: scene.locationKey,
+          representative: scene,
+          bbox: scene.bbox,
+          count: 1,
+          hasT1: isT1,
+          hasT2: isT2,
+          isSelected,
+        })
+      } else {
+        existing.count += 1
+        existing.hasT1 = existing.hasT1 || isT1
+        existing.hasT2 = existing.hasT2 || isT2
+        existing.isSelected = existing.isSelected || isSelected
+        if (isSelected || isT2 || isT1) {
+          existing.representative = scene
+        }
+      }
+    }
+    return Array.from(groups.values())
+  }, [scenes, selectedScene, t1Scene, t2Scene])
+
   const styleFeature = (feature?: ChangeFeature): PathOptions => {
     const isSelected = feature?.properties.regionId === selectedRegionId
-    const conf = feature?.properties.confidence ?? 0.5
-    const baseFillOpacity = Math.max(0.1, geoJsonOpacity * 0.42)
+    const baseFillOpacity = Math.max(0.12, geoJsonOpacity * 0.44)
+    const color = getCategoryColor(feature)
 
     if (isSelected) {
       return {
-        color: '#fbbf24',
-        weight: 3.5,
+        color: '#ffffff',
+        weight: 3,
         opacity: 1,
-        fillColor: '#f59e0b',
+        fillColor: color,
         fillOpacity: Math.min(0.75, baseFillOpacity + 0.22),
       }
     }
 
-    const color = conf >= 0.8 ? '#22d3ee' : '#38bdf8'
     return {
       color,
       weight: 1.75,
@@ -214,6 +281,7 @@ export function MapViewport({
   }
 
   const handleEachFeature = (feature: ChangeFeature, layer: Layer) => {
+    if (pickTileMode) return
     const { regionId, classification, confidence } = feature.properties
     const confLabel = confidence !== null ? `Confidence: ${Math.round(confidence * 100)}%` : 'Confidence N/A'
     layer.bindTooltip(
@@ -226,12 +294,12 @@ export function MapViewport({
     )
     layer.on({
       click: () => {
-        onSelectRegion(regionId)
+        if (!pickTileMode) onSelectRegion(regionId)
       },
     })
   }
 
-  const geoJsonLayerKey = `${comparison?.id ?? 'none'}-${confidenceThreshold.toFixed(2)}-${selectedRegionId ?? 'none'}-${geoJsonOpacity.toFixed(2)}`
+  const geoJsonLayerKey = `${comparison?.id ?? 'none'}-${confidenceThreshold.toFixed(2)}-${selectedRegionId ?? 'none'}-${geoJsonOpacity.toFixed(2)}-${pickTileMode ? 'pick' : 'view'}`
 
   return (
     <div className="relative flex h-full w-full flex-col bg-slate-950">
@@ -404,8 +472,10 @@ export function MapViewport({
             fitRequestToken={fitRequestToken}
             pickTileMode={pickTileMode}
             onMapBoundsChange={onMapBoundsChange}
+            onPickHoverChange={setHoverPickBbox}
             onPickMapTile={(bbox) => {
               setPickTileMode(false)
+              setHoverPickBbox(null)
               onPickMapTile(bbox)
             }}
           />
@@ -418,10 +488,26 @@ export function MapViewport({
             maxZoom={19}
           />
 
+          {/* Live 2.5km Tile Hover Preview during Pick Tile mode */}
+          {pickTileMode && hoverPickBbox && (
+            <Rectangle
+              bounds={bboxToLeafletBounds(hoverPickBbox)}
+              interactive={false}
+              pathOptions={{
+                color: '#22d3ee',
+                weight: 2,
+                dashArray: '5 4',
+                fillColor: '#22d3ee',
+                fillOpacity: 0.14,
+              }}
+            />
+          )}
+
           {/* Area of Interest Filter Box */}
           {aoiEnabled && (
             <Rectangle
               bounds={bboxToLeafletBounds(aoiBbox)}
+              interactive={false}
               pathOptions={{
                 color: '#38bdf8',
                 weight: 1.5,
@@ -429,40 +515,41 @@ export function MapViewport({
                 fill: false,
                 opacity: 0.8,
               }}
-            >
-              <Tooltip sticky>Search Area of Interest</Tooltip>
-            </Rectangle>
+            />
           )}
 
-          {/* Search Result Footprints */}
-          {scenes.map((scene) => {
-            if (!scene.bbox) return null
-            const isSelected = selectedScene?.id === scene.id
-            const isT1 = t1Scene?.id === scene.id
-            const isT2 = t2Scene?.id === scene.id
-
+          {/* Deduplicated Search Result Footprints (non-interactive while picking) */}
+          {uniqueFootprints.map((fp) => {
+            const active = fp.isSelected || fp.hasT1 || fp.hasT2
             return (
               <Rectangle
-                key={scene.id}
-                bounds={bboxToLeafletBounds(scene.bbox)}
+                key={`${fp.locationKey}-${fp.bbox.join(',')}-${pickTileMode ? 'pick' : 'view'}`}
+                bounds={bboxToLeafletBounds(fp.bbox)}
+                interactive={!pickTileMode}
                 pathOptions={{
-                  color: isT1 ? '#f59e0b' : isT2 ? '#22d3ee' : isSelected ? '#e2e8f0' : '#64748b',
-                  weight: isSelected || isT1 || isT2 ? 2 : 1,
-                  dashArray: isT1 || isT2 ? undefined : '4 4',
+                  color: fp.hasT1 ? '#f59e0b' : fp.hasT2 ? '#22d3ee' : active ? '#e2e8f0' : '#64748b',
+                  weight: active ? 2 : 1,
+                  dashArray: fp.hasT1 || fp.hasT2 ? undefined : '4 4',
                   fillOpacity: 0.04,
                 }}
-                eventHandlers={{
-                  click: () => onSelectScene(scene),
-                }}
+                eventHandlers={
+                  pickTileMode
+                    ? undefined
+                    : {
+                        click: () => onSelectScene(fp.representative),
+                      }
+                }
               >
-                <Tooltip sticky>
-                  <div className="text-xs">
-                    <div className="font-semibold">{scene.locationName || scene.id}</div>
-                    <div className="text-slate-400">
-                      {scene.acquisitionDate} • {formatBboxShort(scene.bbox)}
+                {!pickTileMode && (
+                  <Tooltip sticky>
+                    <div className="text-xs">
+                      <div className="font-semibold">{fp.representative.locationName || fp.representative.id}</div>
+                      <div className="text-slate-400">
+                        {fp.count} scene{fp.count === 1 ? '' : 's'} • {formatBboxShort(fp.bbox)}
+                      </div>
                     </div>
-                  </div>
-                </Tooltip>
+                  </Tooltip>
+                )}
               </Rectangle>
             )
           })}
@@ -482,6 +569,7 @@ export function MapViewport({
             <GeoJSON
               key={geoJsonLayerKey}
               data={filteredGeoJson}
+              interactive={!pickTileMode}
               style={(feature) => styleFeature(feature as unknown as ChangeFeature)}
               onEachFeature={(feature, layer) =>
                 handleEachFeature(feature as unknown as ChangeFeature, layer)

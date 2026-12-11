@@ -209,16 +209,46 @@ export function App() {
   const handleAssignT1 = (scene: SatelliteScene) => {
     setT1Scene(scene)
     setSelectedScene(scene)
-    if (t2Scene && t2Scene.id !== scene.id) {
-      void executeComparison(scene, t2Scene, confidenceThreshold)
+    setFocusBoundsOverride(null)
+    setFitRequestToken((n) => n + 1)
+
+    let nextT2 = t2Scene
+    if (!nextT2 || nextT2.locationKey !== scene.locationKey || nextT2.id === scene.id) {
+      const sameSite = scenes
+        .filter((s) => s.locationKey === scene.locationKey && s.id !== scene.id)
+        .sort((a, b) => a.acquisitionDate.localeCompare(b.acquisitionDate))
+      const pairedAfter = sameSite[sameSite.length - 1] ?? null
+      if (pairedAfter) {
+        nextT2 = pairedAfter
+        setT2Scene(pairedAfter)
+      }
+    }
+
+    if (nextT2 && nextT2.id !== scene.id) {
+      void executeComparison(scene, nextT2, confidenceThreshold)
     }
   }
 
   const handleAssignT2 = (scene: SatelliteScene) => {
     setT2Scene(scene)
     setSelectedScene(scene)
-    if (t1Scene && t1Scene.id !== scene.id) {
-      void executeComparison(t1Scene, scene, confidenceThreshold)
+    setFocusBoundsOverride(null)
+    setFitRequestToken((n) => n + 1)
+
+    let nextT1 = t1Scene
+    if (!nextT1 || nextT1.locationKey !== scene.locationKey || nextT1.id === scene.id) {
+      const sameSite = scenes
+        .filter((s) => s.locationKey === scene.locationKey && s.id !== scene.id)
+        .sort((a, b) => a.acquisitionDate.localeCompare(b.acquisitionDate))
+      const pairedBefore = sameSite[0] ?? null
+      if (pairedBefore) {
+        nextT1 = pairedBefore
+        setT1Scene(pairedBefore)
+      }
+    }
+
+    if (nextT1 && nextT1.id !== scene.id) {
+      void executeComparison(nextT1, scene, confidenceThreshold)
     }
   }
 

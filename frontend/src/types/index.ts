@@ -113,11 +113,20 @@ export interface SearchFilters {
   topK: number
 }
 
+export type ChangeCategory =
+  | 'infrastructure'
+  | 'vegetation_loss'
+  | 'vegetation_gain'
+  | 'surface_change'
+
 export interface ChangeRegionProperties {
   regionId: string
+  category: ChangeCategory | null
   classification: string | null
   confidence: number | null
   areaSqM: number | null
+  vegDelta: number | null
+  infraDelta: number | null
   beforePreviewUrl: string | null
   afterPreviewUrl: string | null
   maskPreviewUrl: string | null

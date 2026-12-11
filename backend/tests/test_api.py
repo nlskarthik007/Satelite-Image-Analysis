@@ -368,6 +368,49 @@ class BackendApiProductionTests(unittest.TestCase):
             p3.unlink(missing_ok=True)
             (OUTPUTS_DIR / "cmp_hyd_2023_02__hyd_2024_12_mask.png").unlink(missing_ok=True)
 
+    def test_natural_query_decoding_and_landcover_classification(self) -> None:
+        """Natural-text queries extract location + inline years; mask regions classify veg vs infra."""
+        from backend.app.main import _parse_natural_query
+
+        parsed = _parse_natural_query("vegetation loss near hyderabad between 2023 and 2024")
+        self.assertEqual(parsed["place_query"].lower(), "hyderabad")
+        self.assertEqual(parsed["date_from"], "2023-01-01")
+        self.assertEqual(parsed["date_to"], "2024-12-31")
+        self.assertIn("vegetation", parsed["intent_tokens"])
+
+        parsed_urban = _parse_natural_query("show me urban growth in bangalore")
+        self.assertEqual(parsed_urban["place_query"].lower(), "bangalore")
+        self.assertIn("urban", parsed_urban["intent_tokens"])
+
+        # Synthetic 256x256 RGB pairs:
+        # Region 1 (rows 20..80, cols 20..80): green forest -> bright concrete (infrastructure)
+        # Region 2 (rows 150..210, cols 150..210): green forest -> dark brown soil (vegetation_loss)
+        img_a = np.full((256, 256, 3), 90, dtype=np.uint8)
+        img_a[20:80, 20:80] = [40, 140, 45]
+        img_a[150:210, 150:210] = [45, 145, 50]
+
+        img_b = img_a.copy()
+        img_b[20:80, 20:80] = [215, 215, 220]
+        img_b[150:210, 150:210] = [110, 80, 55]
+
+        mask = np.zeros((256, 256), dtype=np.uint8)
+        mask[20:80, 20:80] = 1
+        mask[150:210, 150:210] = 1
+        prob = np.full((256, 256), 0.9, dtype=np.float32)
+
+        fc = mask_to_geojson(
+            mask,
+            transform=from_bounds(77.58, 12.96, 77.60, 12.98, 256, 256),
+            crs="EPSG:4326",
+            prob_map=prob,
+            tile_id="landcover_unit",
+            img_a=img_a,
+            img_b=img_b,
+        )
+        categories = {f["properties"]["category"] for f in fc["features"]}
+        self.assertIn("infrastructure", categories)
+        self.assertIn("vegetation_loss", categories)
+
 
 if __name__ == "__main__":
     unittest.main()

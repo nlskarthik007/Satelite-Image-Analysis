@@ -171,15 +171,27 @@ export function validateAndNormalizeGeoJson(rawGeojson: unknown): {
       readString(props, ['region_id', 'regionId', 'id']) ??
       (f.id !== undefined ? String(f.id) : `REGION-${index + 1}`)
 
+    const rawCategory = readString(props, ['category'])
+    const category =
+      rawCategory === 'infrastructure' ||
+      rawCategory === 'vegetation_loss' ||
+      rawCategory === 'vegetation_gain' ||
+      rawCategory === 'surface_change'
+        ? rawCategory
+        : null
+
     validFeatures.push({
       type: 'Feature',
       id: f.id ?? regionId,
       geometry: f.geometry,
       properties: {
         regionId,
+        category,
         classification: readString(props, ['classification', 'class_name', 'label', 'change_type']),
         confidence: readNumber(props, ['confidence', 'confidence_score', 'score', 'prob']),
-        areaSqM: readNumber(props, ['area_sq_m', 'area_m2', 'areaSqM', 'area']),
+        areaSqM: readNumber(props, ['area_sq_m', 'area_m2', 'areaSqM', 'area', 'area_sqm']),
+        vegDelta: readNumber(props, ['veg_delta', 'vegDelta']),
+        infraDelta: readNumber(props, ['infra_delta', 'infraDelta']),
         beforePreviewUrl: readString(props, ['before_preview_url', 'beforePreviewUrl', 't1_crop_url']),
         afterPreviewUrl: readString(props, ['after_preview_url', 'afterPreviewUrl', 't2_crop_url']),
         maskPreviewUrl: readString(props, ['mask_preview_url', 'maskPreviewUrl', 'mask_crop_url']),

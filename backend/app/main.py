@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
+import re
 from typing import Any
 
 import cv2
@@ -83,7 +84,18 @@ _GENERIC_QUERIES = {"", "satellite", "satellite scene", "scene", "all", "scenes"
 _LAND_COVER_WORDS = set(_QUERY_SYNONYMS.keys()) | {
     "built-up", "areas", "harbor", "dock", "ships", "containers", "green", "trees",
     "canopy", "woodland", "barren", "land", "arid", "desert", "terrain", "crop",
-    "fields", "farmland", "roads", "residential", "construction", "expansion", "stac",
+    "fields", "farmland", "roads", "road", "highway", "residential", "construction",
+    "expansion", "growth", "sprawl", "development", "infrastructure", "deforestation",
+    "clearing", "greenery", "loss", "gain", "regrowth", "flood", "flooding", "lake",
+    "airport", "industrial", "commercial", "stac",
+}
+_FILLER_WORDS = {
+    "show", "me", "find", "search", "analyze", "analyse", "check", "detect", "get",
+    "fetch", "give", "compare", "change", "changes", "of", "in", "at", "near",
+    "around", "for", "from", "to", "and", "between", "since", "during", "over",
+    "the", "a", "an", "on", "area", "areas", "region", "zone", "satellite", "imagery",
+    "images", "image", "pictures", "picture", "tiles", "tile", "scenes", "scene",
+    "data", "map", "with", "vs", "versus",
 }
 
 
@@ -193,13 +205,25 @@ def _save_dynamic_scenes() -> None:
     )
 
 
-def _save_binary_mask_png(binary_mask: np.ndarray, comparison_id: str) -> str:
-    """Render a 2D {0, 1} mask array into a transparent red RGBA overlay PNG."""
+def _save_binary_mask_png(
+    binary_mask: np.ndarray,
+    comparison_id: str,
+    img_a: np.ndarray | None = None,
+    img_b: np.ndarray | None = None,
+) -> str:
+    """Render a 2D {0, 1} mask into a category-coded RGBA overlay PNG."""
     _ensure_static_directories()
     mask_path = OUTPUTS_DIR / f"{comparison_id}_mask.png"
     h, w = binary_mask.shape[:2]
     rgba = np.zeros((h, w, 4), dtype=np.uint8)
-    rgba[binary_mask > 0] = [239, 68, 68, 170]
+    if img_a is not None and img_b is not None:
+        cat_map = geo_ops.classify_change_pixels(binary_mask, img_a, img_b)
+        rgba[cat_map == 1] = [239, 68, 68, 185]    # Infrastructure / built-up (red-orange)
+        rgba[cat_map == 2] = [245, 158, 11, 185]   # Vegetation loss (amber)
+        rgba[cat_map == 3] = [16, 185, 129, 185]   # Vegetation growth (emerald)
+        rgba[cat_map == 4] = [56, 189, 248, 175]   # Surface change (sky)
+    else:
+        rgba[binary_mask > 0] = [239, 68, 68, 175]
     Image.fromarray(rgba, mode="RGBA").save(mask_path, format="PNG")
     return f"/static/outputs/{comparison_id}_mask.png"
 
@@ -293,15 +317,58 @@ def _expand_query_tokens(query: str) -> set[str]:
     return expanded
 
 
+def _parse_natural_query(raw_query: str) -> dict[str, Any]:
+    """Decode natural-language text into place entity, semantic intent tokens, and dates."""
+    cleaned = raw_query.strip()
+    lowered = cleaned.lower()
+
+    years = [int(y) for y in re.findall(r"\b(201[7-9]|202[0-9])\b", lowered)]
+    inferred_date_from: str | None = None
+    inferred_date_to: str | None = None
+    if len(years) >= 2:
+        y_min, y_max = min(years), max(years)
+        inferred_date_from = f"{y_min}-01-01"
+        inferred_date_to = f"{y_max}-12-31"
+    elif len(years) == 1:
+        y = years[0]
+        if re.search(r"\b(?:since|after|from)\s+" + str(y), lowered):
+            inferred_date_from = f"{y}-01-01"
+        else:
+            inferred_date_from = f"{y}-01-01"
+            inferred_date_to = f"{y}-12-31"
+
+    # Strip years/ISO dates before extracting place tokens
+    text_wo_dates = re.sub(r"\b\d{4}(?:-\d{2}-\d{2})?\b", " ", lowered)
+    tokens = [tok.strip(".,!?\"'()[]{}") for tok in text_wo_dates.split()]
+    tokens = [t for t in tokens if t]
+
+    place_tokens: list[str] = []
+    intent_tokens: set[str] = set()
+    for tok in tokens:
+        if tok in _LAND_COVER_WORDS:
+            intent_tokens.add(tok)
+            intent_tokens.update(_QUERY_SYNONYMS.get(tok, set()))
+            continue
+        if tok in _FILLER_WORDS:
+            continue
+        place_tokens.append(tok)
+
+    place_query = " ".join(place_tokens).strip()
+    return {
+        "place_query": place_query,
+        "intent_tokens": intent_tokens,
+        "date_from": inferred_date_from,
+        "date_to": inferred_date_to,
+    }
+
+
 def _is_place_query(query: str) -> bool:
     """Return True when query appears to name a specific geographic place/city/region."""
     cleaned = query.strip().lower()
     if cleaned in _GENERIC_QUERIES:
         return False
-    tokens = {tok.strip(".,!?\"'") for tok in cleaned.split() if tok.strip()}
-    if not tokens:
-        return False
-    return not tokens.issubset(_LAND_COVER_WORDS)
+    parsed = _parse_natural_query(cleaned)
+    return bool(parsed["place_query"])
 
 
 def _scene_to_search_result(scene: dict[str, Any], score: float = 0.96) -> SearchResult:
@@ -427,9 +494,10 @@ def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
         for t in real_tiles.values():
             _register_tile_scenes(t)
 
-    date_from = request.date_from or DEFAULT_DATE_FROM
-    date_to = request.date_to or DEFAULT_DATE_TO
-    has_custom_dates = bool(request.date_from or request.date_to)
+    parsed = _parse_natural_query(request.query)
+    date_from = request.date_from or parsed["date_from"] or DEFAULT_DATE_FROM
+    date_to = request.date_to or parsed["date_to"] or DEFAULT_DATE_TO
+    has_custom_dates = bool(request.date_from or request.date_to or parsed["date_from"] or parsed["date_to"])
 
     # 1. Explicit AOI bounding box -> fetch multi-date Sentinel-2 scenes for that exact box & dates.
     if request.bbox is not None:
@@ -454,9 +522,10 @@ def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
         except Exception:
             pass
 
-    # 2. Place/city/region query -> geocode anywhere on Earth and fetch multi-date STAC scenes.
-    if _is_place_query(request.query):
-        place = stac_fetcher.geocode_place(request.query)
+    # 2. Place/city/region extracted from natural query -> geocode & fetch multi-date STAC scenes.
+    place_query = parsed["place_query"]
+    if place_query:
+        place = stac_fetcher.geocode_place(place_query)
         if place is not None:
             try:
                 dynamic_scenes = _fetch_dynamic_scenes_for_request(
@@ -475,7 +544,7 @@ def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
             except Exception:
                 pass
 
-    query_tokens = _expand_query_tokens(request.query)
+    query_tokens = _expand_query_tokens(request.query) | set(parsed["intent_tokens"])
     scored: list[tuple[float, dict[str, Any]]] = []
 
     for stac_tile in _STAC_TILES.values():
@@ -794,15 +863,19 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
     pixel_area = _estimate_pixel_area_sqm(tile["bbox"], size=w)
     changed_area_sqm = round(float(np.sum(mask_array > 0)) * pixel_area, 2)
     affine_transform = rasterio_from_bounds(*tile["bbox"], width=w, height=h)
+    img_a_rgb = infer_cd._load_rgb_image(t1_path)
+    img_b_rgb = infer_cd._load_rgb_image(t2_path)
     mask_geojson = geo_ops.mask_to_geojson(
         mask_array,
         transform=affine_transform,
         crs="EPSG:4326",
         prob_map=prob_map,
         tile_id=tile["tile_id"],
+        img_a=img_a_rgb,
+        img_b=img_b_rgb,
     )
     comparison_id = tile["comparison_id"]
-    mask_url = _save_binary_mask_png(mask_array, comparison_id)
+    mask_url = _save_binary_mask_png(mask_array, comparison_id, img_a=img_a_rgb, img_b=img_b_rgb)
 
     return ComparisonResponse(
         comparison_id=comparison_id,

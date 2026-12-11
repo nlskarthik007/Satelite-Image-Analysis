@@ -8,8 +8,63 @@ import {
   MapPin,
   SlidersHorizontal,
 } from 'lucide-react'
-import type { ChangeFeature, ComparisonAnalysis, SatelliteScene } from '../types'
+import type { ChangeCategory, ChangeFeature, ComparisonAnalysis, SatelliteScene } from '../types'
 import { formatAreaSqM } from '../utils/geo'
+
+const CATEGORY_META: Record<
+  ChangeCategory,
+  {
+    label: string
+    shortLabel: string
+    barClass: string
+    dotClass: string
+    badgeClass: string
+  }
+> = {
+  infrastructure: {
+    label: 'Infrastructure / Built-up',
+    shortLabel: 'Infrastructure',
+    barClass: 'bg-rose-500',
+    dotClass: 'bg-rose-400',
+    badgeClass: 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/35',
+  },
+  vegetation_loss: {
+    label: 'Vegetation Loss',
+    shortLabel: 'Veg Loss',
+    barClass: 'bg-amber-500',
+    dotClass: 'bg-amber-400',
+    badgeClass: 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/35',
+  },
+  vegetation_gain: {
+    label: 'Vegetation Growth',
+    shortLabel: 'Veg Gain',
+    barClass: 'bg-emerald-500',
+    dotClass: 'bg-emerald-400',
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/35',
+  },
+  surface_change: {
+    label: 'Other Surface Change',
+    shortLabel: 'Surface',
+    barClass: 'bg-sky-400',
+    dotClass: 'bg-sky-400',
+    badgeClass: 'bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/35',
+  },
+}
+
+function resolveFeatureCategory(feature: ChangeFeature): ChangeCategory {
+  if (feature.properties.category) return feature.properties.category
+  const cls = (feature.properties.classification ?? '').toLowerCase()
+  if (cls.includes('infra') || cls.includes('built') || cls.includes('urban') || cls.includes('construction')) {
+    return 'infrastructure'
+  }
+  if (cls.includes('vegetation loss') || cls.includes('clearing') || cls.includes('deforest')) {
+    return 'vegetation_loss'
+  }
+  if (cls.includes('vegetation gain') || cls.includes('regrowth') || cls.includes('green')) {
+    return 'vegetation_gain'
+  }
+  return 'surface_change'
+}
 
 interface InspectorPanelProps {
   comparison: ComparisonAnalysis | null
@@ -141,6 +196,39 @@ export function InspectorPanel({
     }
     return comparison.changedAreaSqM
   }, [comparison, allFeatures.length, passingFeatures])
+
+  const landCoverBreakdown = useMemo(() => {
+    const totals: Record<ChangeCategory, { areaSqM: number; count: number }> = {
+      infrastructure: { areaSqM: 0, count: 0 },
+      vegetation_loss: { areaSqM: 0, count: 0 },
+      vegetation_gain: { areaSqM: 0, count: 0 },
+      surface_change: { areaSqM: 0, count: 0 },
+    }
+    let grandTotalSqM = 0
+    for (const f of passingFeatures) {
+      const cat = resolveFeatureCategory(f)
+      const area = f.properties.areaSqM ?? 0
+      totals[cat].areaSqM += area
+      totals[cat].count += 1
+      grandTotalSqM += area
+    }
+    const order: ChangeCategory[] = [
+      'infrastructure',
+      'vegetation_loss',
+      'vegetation_gain',
+      'surface_change',
+    ]
+    const items = order
+      .map((key) => ({
+        key,
+        ...CATEGORY_META[key],
+        areaSqM: totals[key].areaSqM,
+        count: totals[key].count,
+        pct: grandTotalSqM > 0 ? (totals[key].areaSqM / grandTotalSqM) * 100 : 0,
+      }))
+      .filter((item) => item.count > 0 || item.key !== 'surface_change')
+    return { grandTotalSqM, items }
+  }, [passingFeatures])
 
   const alignment = describeAlignmentQuality(
     comparison?.registrationErrorPx,
@@ -300,10 +388,65 @@ export function InspectorPanel({
           {maskPreviewUrl && (
             <PreviewCard
               label="Detected Change Mask"
-              sublabel={selectedFeature ? selectedFeature.properties.regionId : 'Full scene'}
+              sublabel={selectedFeature ? selectedFeature.properties.regionId : 'Color-coded by class'}
               url={maskPreviewUrl}
               accentClass="text-emerald-300"
             />
+          )}
+
+          {/* Vegetation & Infrastructure Change Breakdown */}
+          {comparison && (
+            <div className="space-y-2.5 rounded-lg bg-slate-950/70 p-3 ring-1 ring-slate-800/80">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-200">
+                  Vegetation &amp; Infrastructure Change
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  {passingFeatures.length} region{passingFeatures.length === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              {landCoverBreakdown.grandTotalSqM > 0 ? (
+                <>
+                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-900">
+                    {landCoverBreakdown.items
+                      .filter((item) => item.pct > 0)
+                      .map((item) => (
+                        <div
+                          key={item.key}
+                          className={`${item.barClass} transition-all`}
+                          style={{ width: `${Math.max(item.pct, 2)}%` }}
+                          title={`${item.label}: ${item.pct.toFixed(1)}% (${formatAreaSqM(item.areaSqM)})`}
+                        />
+                      ))}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {landCoverBreakdown.items.map((item) => (
+                      <div key={item.key} className="flex items-center justify-between text-[11px]">
+                        <div className="flex items-center gap-1.5 text-slate-300">
+                          <span className={`h-2 w-2 rounded-full ${item.dotClass}`} />
+                          <span>{item.label}</span>
+                          {item.count > 0 && (
+                            <span className="text-slate-500">({item.count})</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 font-mono">
+                          <span className="text-slate-200">{formatAreaSqM(item.areaSqM)}</span>
+                          <span className="w-10 text-right text-slate-400">
+                            {item.pct.toFixed(0)}%
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <p className="text-[11px] text-slate-500">
+                  No vegetation or infrastructure regions detected at the current confidence threshold.
+                </p>
+              )}
+            </div>
           )}
 
           {/* Image Alignment Quality */}
@@ -399,6 +542,8 @@ export function InspectorPanel({
                   const active = id === selectedRegionId
                   const conf = f.properties.confidence
                   const confPct = conf !== null ? Math.round(conf * 100) : null
+                  const cat = resolveFeatureCategory(f)
+                  const catMeta = CATEGORY_META[cat]
                   return (
                     <button
                       key={id}
@@ -411,8 +556,11 @@ export function InspectorPanel({
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="truncate text-xs font-medium">
-                          {f.properties.classification ?? id}
+                        <div className="flex items-center gap-1.5">
+                          <span className={`h-2 w-2 shrink-0 rounded-full ${catMeta.dotClass}`} />
+                          <span className="truncate text-xs font-medium">
+                            {f.properties.classification ?? catMeta.label}
+                          </span>
                         </div>
                         <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
                           <span className="font-mono">{id}</span>
