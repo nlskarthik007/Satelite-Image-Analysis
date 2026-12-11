@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext
+from io import BytesIO
 import json
 import random
 import shutil
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -76,24 +78,76 @@ def _collect_split_samples(split_dir: Path) -> list[tuple[Path, Path, Path]]:
     return [(a_files[s], b_files[s], l_files[s]) for s in common_stems]
 
 
+def download_oscd_rgb(target_root: Path, val_count: int = 2) -> Path:
+    """Download 10m Sentinel-2 OSCD_RGB (14 train + 10 test) from Hugging Face Hub."""
+    marker = target_root / ".oscd_ready.json"
+    if marker.exists() and (target_root / "train" / "A").is_dir():
+        return target_root
+
+    print(f"[Data] Downloading 10m Sentinel-2 OSCD_RGB into {target_root}...")
+    for hf_split in ("train", "test"):
+        api_url = (
+            "https://datasets-server.huggingface.co/first-rows"
+            f"?dataset=blanchon%2FOSCD_RGB&config=default&split={hf_split}"
+        )
+        with urllib.request.urlopen(api_url, timeout=30) as resp:
+            rows = json.loads(resp.read().decode()).get("rows", [])
+        if not rows:
+            raise RuntimeError(f"Failed to fetch OSCD_RGB rows for split '{hf_split}'.")
+
+        for idx, entry in enumerate(rows):
+            row = entry["row"]
+            if hf_split == "train" and idx >= max(1, len(rows) - val_count):
+                out_split = "val"
+            else:
+                out_split = hf_split
+
+            for sub in ("A", "B", "label"):
+                (target_root / out_split / sub).mkdir(parents=True, exist_ok=True)
+
+            stem = f"oscd_{hf_split}_{idx:02d}.png"
+            for key, sub, mode in (("image1", "A", "RGB"), ("image2", "B", "RGB")):
+                with urllib.request.urlopen(row[key]["src"], timeout=30) as img_resp:
+                    Image.open(BytesIO(img_resp.read())).convert(mode).save(
+                        target_root / out_split / sub / stem
+                    )
+            with urllib.request.urlopen(row["mask"]["src"], timeout=30) as m_resp:
+                mask_arr = np.asarray(Image.open(BytesIO(m_resp.read())).convert("L"), dtype=np.uint8)
+                mask_bin = ((mask_arr > 0) if mask_arr.max() <= 1 else (mask_arr >= 128)).astype(np.uint8) * 255
+                Image.fromarray(mask_bin, mode="L").save(target_root / out_split / "label" / stem)
+
+        print(f"  - fetched HF '{hf_split}' ({len(rows)} scenes)")
+
+    target_root.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"source": "blanchon/OSCD_RGB"}, indent=2), encoding="utf-8")
+    return target_root
+
+
+def _compute_crop_offsets(length: int, patch_size: int, stride: int) -> list[int]:
+    """Compute crop start offsets covering [0, length) including the trailing edge."""
+    if length <= patch_size:
+        return [0]
+    offsets = list(range(0, length - patch_size + 1, stride))
+    if offsets[-1] + patch_size < length:
+        offsets.append(length - patch_size)
+    return offsets
+
+
 def prepare_levir_patches(
     raw_root: Path,
     patch_root: Path,
     patch_size: int = 256,
     splits: tuple[str, ...] = ("train", "val", "test"),
+    stride: int | None = None,
 ) -> Path:
-    """Slice large LEVIR-CD scenes into non-overlapping patch_size x patch_size PNGs.
-
-    If images in a split already match (patch_size, patch_size), they are kept as-is
-    when raw_root == patch_root or copied into patch_root when slicing is needed for
-    other splits.
-    """
+    """Slice large scenes into patch_size x patch_size PNGs with configurable stride."""
+    effective_stride = stride if stride is not None else patch_size
     needs_slicing = False
     for split in splits:
         samples = _collect_split_samples(raw_root / split)
         if samples:
             with Image.open(samples[0][0]) as img:
-                if img.size != (patch_size, patch_size):
+                if img.size != (patch_size, patch_size) or effective_stride != patch_size:
                     needs_slicing = True
             break
 
@@ -104,12 +158,19 @@ def prepare_levir_patches(
     if done_marker.exists():
         try:
             meta = json.loads(done_marker.read_text(encoding="utf-8"))
-            if meta.get("patch_size") == patch_size and meta.get("source") == str(raw_root.resolve()):
+            if (
+                meta.get("patch_size") == patch_size
+                and meta.get("stride") == effective_stride
+                and meta.get("source") == str(raw_root.resolve())
+            ):
                 return patch_root
         except (OSError, ValueError):
             pass
 
-    print(f"[Data] Slicing scenes in {raw_root} -> {patch_size}x{patch_size} patches at {patch_root}...")
+    print(
+        f"[Data] Slicing scenes in {raw_root} -> {patch_size}x{patch_size} "
+        f"(stride={effective_stride}) at {patch_root}..."
+    )
     for split in splits:
         samples = _collect_split_samples(raw_root / split)
         if not samples:
@@ -121,6 +182,9 @@ def prepare_levir_patches(
         out_b.mkdir(parents=True, exist_ok=True)
         out_l.mkdir(parents=True, exist_ok=True)
 
+        # Keep val/test non-overlapping unless scene is smaller than patch_size.
+        split_stride = effective_stride if split == "train" else patch_size
+
         patch_count = 0
         for a_path, b_path, l_path in samples:
             with Image.open(a_path) as img_a, Image.open(b_path) as img_b, Image.open(l_path) as img_l:
@@ -128,6 +192,17 @@ def prepare_levir_patches(
                 img_b_rgb = img_b.convert("RGB")
                 img_l_gray = img_l.convert("L")
                 w, h = img_a_rgb.size
+
+                if w < patch_size or h < patch_size:
+                    pad_w = max(0, patch_size - w)
+                    pad_h = max(0, patch_size - h)
+                    arr_a = np.pad(np.asarray(img_a_rgb), ((0, pad_h), (0, pad_w), (0, 0)), mode="reflect")
+                    arr_b = np.pad(np.asarray(img_b_rgb), ((0, pad_h), (0, pad_w), (0, 0)), mode="reflect")
+                    arr_l = np.pad(np.asarray(img_l_gray), ((0, pad_h), (0, pad_w)), mode="constant", constant_values=0)
+                    img_a_rgb = Image.fromarray(arr_a, mode="RGB")
+                    img_b_rgb = Image.fromarray(arr_b, mode="RGB")
+                    img_l_gray = Image.fromarray(arr_l, mode="L")
+                    w, h = img_a_rgb.size
 
                 if w == patch_size and h == patch_size:
                     stem = a_path.stem
@@ -137,8 +212,8 @@ def prepare_levir_patches(
                     patch_count += 1
                     continue
 
-                for top in range(0, h - patch_size + 1, patch_size):
-                    for left in range(0, w - patch_size + 1, patch_size):
+                for top in _compute_crop_offsets(h, patch_size, split_stride):
+                    for left in _compute_crop_offsets(w, patch_size, split_stride):
                         box = (left, top, left + patch_size, top + patch_size)
                         patch_name = f"{a_path.stem}_y{top}_x{left}.png"
                         img_a_rgb.crop(box).save(out_a / patch_name)
@@ -149,7 +224,14 @@ def prepare_levir_patches(
 
     patch_root.mkdir(parents=True, exist_ok=True)
     done_marker.write_text(
-        json.dumps({"patch_size": patch_size, "source": str(raw_root.resolve())}, indent=2),
+        json.dumps(
+            {
+                "patch_size": patch_size,
+                "stride": effective_stride,
+                "source": str(raw_root.resolve()),
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )
     return patch_root
@@ -185,7 +267,13 @@ def _mask_to_tensor(mask_img: Image.Image) -> torch.Tensor:
 class ChangeDetectionDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Tensor, str]]):
     """Paired bi-temporal satellite change detection dataset."""
 
-    def __init__(self, split_dir: Path, augment: bool = False, patch_size: int = 256) -> None:
+    def __init__(
+        self,
+        split_dir: Path,
+        augment: bool = False,
+        patch_size: int = 256,
+        temporal_swap_prob: float = 0.5,
+    ) -> None:
         self.samples = _collect_split_samples(split_dir)
         if not self.samples:
             raise FileNotFoundError(
@@ -193,6 +281,7 @@ class ChangeDetectionDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Ten
             )
         self.augment = augment
         self.patch_size = patch_size
+        self.temporal_swap_prob = temporal_swap_prob
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -210,6 +299,8 @@ class ChangeDetectionDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Ten
             mask = mask.resize((self.patch_size, self.patch_size), Image.Resampling.NEAREST)
 
         if self.augment:
+            if random.random() < self.temporal_swap_prob:
+                img_a, img_b = img_b, img_a
             if random.random() < 0.5:
                 img_a = img_a.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
                 img_b = img_b.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
@@ -233,12 +324,19 @@ class ChangeDetectionDataset(Dataset[tuple[torch.Tensor, torch.Tensor, torch.Ten
 class BCEDiceLoss(nn.Module):
     """Combined BCEWithLogitsLoss and soft Dice loss for imbalanced change masks."""
 
-    def __init__(self, bce_weight: float = 1.0, dice_weight: float = 1.0, smooth: float = 1.0) -> None:
+    def __init__(
+        self,
+        bce_weight: float = 1.0,
+        dice_weight: float = 1.0,
+        smooth: float = 1.0,
+        pos_weight: float = 1.0,
+    ) -> None:
         super().__init__()
         self.bce_weight = bce_weight
         self.dice_weight = dice_weight
         self.smooth = smooth
-        self.bce = nn.BCEWithLogitsLoss()
+        pw = torch.tensor([pos_weight], dtype=torch.float32) if pos_weight != 1.0 else None
+        self.bce = nn.BCEWithLogitsLoss(pos_weight=pw)
 
     def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         bce_loss = self.bce(logits, targets)
@@ -389,9 +487,21 @@ def train_and_evaluate(args: argparse.Namespace) -> Path:
             dataset_root = _create_synthetic_smoke_dataset(Path(temp_ctx.name), patch_size=args.patch_size)
             print(f"[Smoke Test] Created temporary synthetic dataset at {dataset_root}")
         else:
-            raw_root = resolve_levir_root(Path(args.data_dir))
-            patch_root = raw_root.parent / f"{raw_root.name}_patches_{args.patch_size}"
-            dataset_root = prepare_levir_patches(raw_root, patch_root, patch_size=args.patch_size)
+            raw_root = Path(args.data_dir)
+            if args.dataset == "oscd" or args.download_oscd:
+                if args.data_dir == "data/levir-cd":
+                    raw_root = Path("data/oscd_rgb")
+                download_oscd_rgb(raw_root)
+            else:
+                raw_root = resolve_levir_root(raw_root)
+
+            effective_stride = args.stride
+            if effective_stride is None:
+                effective_stride = 96 if (args.dataset == "oscd" or args.download_oscd) else args.patch_size
+            patch_root = raw_root.parent / f"{raw_root.name}_patches_{args.patch_size}_s{effective_stride}"
+            dataset_root = prepare_levir_patches(
+                raw_root, patch_root, patch_size=args.patch_size, stride=effective_stride
+            )
 
         output_dir = Path(args.output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -401,9 +511,15 @@ def train_and_evaluate(args: argparse.Namespace) -> Path:
         model = SiameseUNet(
             in_channels=3,
             num_classes=1,
-            pretrained_backbone=not args.no_pretrained and not args.eval_only,
+            pretrained_backbone=not args.no_pretrained and not args.eval_only and not args.init_weights,
         ).to(device)
-        criterion = BCEDiceLoss()
+        if args.init_weights and Path(args.init_weights).is_file() and not args.eval_only:
+            init_ckpt = torch.load(args.init_weights, map_location=device, weights_only=True)
+            init_sd = init_ckpt["model_state_dict"] if isinstance(init_ckpt, dict) and "model_state_dict" in init_ckpt else init_ckpt
+            model.load_state_dict(init_sd)
+            print(f"[Init] Warm-started SiameseUNet from {args.init_weights}")
+
+        criterion = BCEDiceLoss(pos_weight=args.pos_weight).to(device)
 
         test_split = dataset_root / "test"
         val_split = dataset_root / "val" if (dataset_root / "val").is_dir() else test_split
@@ -566,7 +682,12 @@ def train_and_evaluate(args: argparse.Namespace) -> Path:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments for change detection training."""
     parser = argparse.ArgumentParser(description="Train SiameseUNet for satellite change detection.")
-    parser.add_argument("--data-dir", type=str, default="data/levir-cd", help="Path to LEVIR-CD dataset directory.")
+    parser.add_argument("--data-dir", type=str, default="data/levir-cd", help="Path to dataset directory.")
+    parser.add_argument("--dataset", type=str, default="auto", choices=("auto", "levir-cd", "oscd"), help="Dataset preset.")
+    parser.add_argument("--download-oscd", action="store_true", help="Download 10m Sentinel-2 OSCD_RGB from Hugging Face.")
+    parser.add_argument("--init-weights", type=str, default=None, help="Optional existing checkpoint .pth to fine-tune from.")
+    parser.add_argument("--stride", type=int, default=None, help="Patch slicing stride for train split.")
+    parser.add_argument("--pos-weight", type=float, default=1.0, help="Positive class weight for BCEWithLogitsLoss.")
     parser.add_argument("--epochs", type=int, default=50, help="Number of training epochs.")
     parser.add_argument("--batch-size", type=int, default=8, help="Training batch size.")
     parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate.")

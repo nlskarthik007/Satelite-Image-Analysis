@@ -18,8 +18,13 @@ from ml.infer_cd import (
     predict_change_detailed,
     predict_change_mask,
 )
-from ml.model import SiameseUNet
+from ml.model import SECOND_CLASSES, SemanticSiameseUNet, SiameseUNet
 from ml.train_cd import BCEDiceLoss, parse_args, prepare_levir_patches, train_and_evaluate
+from ml.train_scd import (
+    decode_second_label,
+    parse_args as parse_scd_args,
+    train_and_evaluate_second,
+)
 
 
 class SiameseUNetModelTests(unittest.TestCase):
@@ -65,7 +70,7 @@ class TrainingAndInferenceTests(unittest.TestCase):
         clear_model_cache()
 
     def test_bce_dice_loss_backward(self) -> None:
-        criterion = BCEDiceLoss()
+        criterion = BCEDiceLoss(pos_weight=2.5)
         logits = torch.randn(2, 1, 64, 64, requires_grad=True)
         targets = torch.randint(0, 2, (2, 1, 64, 64)).float()
         loss = criterion(logits, targets)
@@ -87,6 +92,24 @@ class TrainingAndInferenceTests(unittest.TestCase):
             patches = sorted((resolved / "train" / "A").glob("*.png"))
             self.assertEqual(len(patches), 4)
             with Image.open(patches[0]) as p:
+                self.assertEqual(p.size, (256, 256))
+
+    def test_strided_oscd_patch_slicing_non_multiple_size(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw_root = Path(tmpdir) / "raw_oscd"
+            patch_root = Path(tmpdir) / "patches_oscd"
+            for sub in ("A", "B", "label"):
+                (raw_root / "train" / sub).mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (582, 522), (30, 50, 70)).save(raw_root / "train" / "A" / "city.png")
+            Image.new("RGB", (582, 522), (90, 100, 110)).save(raw_root / "train" / "B" / "city.png")
+            Image.new("L", (582, 522), 255).save(raw_root / "train" / "label" / "city.png")
+
+            resolved = prepare_levir_patches(
+                raw_root, patch_root, patch_size=256, splits=("train",), stride=192
+            )
+            patches = sorted((resolved / "train" / "A").glob("*.png"))
+            self.assertEqual(len(patches), 9)  # 3x3 covering trailing edges
+            with Image.open(patches[-1]) as p:
                 self.assertEqual(p.size, (256, 256))
 
     def test_smoke_training_and_cpu_inference_contract(self) -> None:
@@ -149,6 +172,9 @@ class TrainingAndInferenceTests(unittest.TestCase):
 
             detailed = predict_change_detailed(img_a_256, img_b_256, ckpt_path, threshold=0.5, device="cpu")
             self.assertIn(detailed["confidence_tier"], {"low", "medium", "high"})
+            self.assertIsInstance(detailed["confidence_reasons"], list)
+            self.assertGreaterEqual(len(detailed["confidence_reasons"]), 1)
+            self.assertGreaterEqual(detailed["tta_uncertainty"], 0.0)
             self.assertEqual(detailed["plain_diff_mask"].shape, (256, 256))
 
             img_a_320 = tmp / "a_320.png"
@@ -184,6 +210,85 @@ class TrainingAndInferenceTests(unittest.TestCase):
 
             with self.assertRaises(FileNotFoundError):
                 predict_change(img_a_256, img_b_256, tmp / "missing.pth")
+
+
+class SemanticSecondTests(unittest.TestCase):
+    """Verify SemanticSiameseUNet, SECOND training, and semantic inference outputs."""
+
+    def tearDown(self) -> None:
+        clear_model_cache()
+
+    def test_semantic_model_forward_and_warmstart(self) -> None:
+        bin_model = SiameseUNet(in_channels=3, num_classes=1, pretrained_backbone=False)
+        sem_model = SemanticSiameseUNet(
+            in_channels=3, num_semantic_classes=len(SECOND_CLASSES), pretrained_backbone=False
+        )
+        sem_model.load_binary_siamese_weights(bin_model.state_dict())
+        sem_model.eval()
+
+        t1 = torch.randn(2, 3, 256, 256)
+        t2 = torch.randn(2, 3, 256, 256)
+        with torch.no_grad():
+            c_logits, sa_logits, sb_logits = sem_model(t1, t2)
+        self.assertEqual(tuple(c_logits.shape), (2, 1, 256, 256))
+        self.assertEqual(tuple(sa_logits.shape), (2, len(SECOND_CLASSES), 256, 256))
+        self.assertEqual(tuple(sb_logits.shape), (2, len(SECOND_CLASSES), 256, 256))
+
+    def test_decode_second_rgb_and_indexed_labels(self) -> None:
+        rgb = np.full((8, 8, 3), 255, dtype=np.uint8)
+        rgb[0:4, 0:4] = [0, 128, 0]     # tree (2)
+        rgb[4:8, 4:8] = [128, 0, 0]     # building (5)
+        decoded_rgb = decode_second_label(Image.fromarray(rgb, mode="RGB"))
+        self.assertEqual(int(decoded_rgb[1, 1]), 2)
+        self.assertEqual(int(decoded_rgb[6, 6]), 5)
+        self.assertEqual(int(decoded_rgb[0, 6]), 0)
+
+        idx_img = np.zeros((8, 8), dtype=np.uint8)
+        idx_img[2:5, 2:5] = 4  # water
+        decoded_idx = decode_second_label(Image.fromarray(idx_img, mode="L"))
+        self.assertEqual(int(decoded_idx[3, 3]), 4)
+
+    def test_second_smoke_training_and_semantic_inference(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            out_dir = tmp / "weights"
+            vis_dir = tmp / "vis_second"
+
+            args = parse_scd_args([])
+            args.smoke_test = True
+            args.epochs = 2
+            args.batch_size = 2
+            args.patch_size = 256
+            args.no_pretrained = True
+            args.cpu = True
+            args.output_dir = str(out_dir)
+            args.vis_dir = str(vis_dir)
+
+            ckpt_path = train_and_evaluate_second(args)
+            self.assertTrue(ckpt_path.is_file())
+            self.assertTrue((vis_dir / "second_test_metrics.json").is_file())
+            self.assertGreaterEqual(len(list(vis_dir.glob("second_example_*.png"))), 1)
+
+            img_a = tmp / "scd_a.png"
+            img_b = tmp / "scd_b.png"
+            arr_a = np.full((256, 256, 3), 40, dtype=np.uint8)
+            arr_b = arr_a.copy()
+            arr_b[64:144, 64:144] = 210
+            Image.fromarray(arr_a).save(img_a)
+            Image.fromarray(arr_b).save(img_b)
+
+            base = predict_change(img_a, img_b, ckpt_path, device="cpu")
+            self.assertEqual(set(base.keys()), {"binary_mask", "prob_map", "confidence"})
+            self.assertEqual(base["binary_mask"].shape, (256, 256))
+
+            detailed = predict_change_detailed(
+                img_a, img_b, ckpt_path, threshold=0.0, clean_mask=False, device="cpu"
+            )
+            self.assertIn("semantic_from", detailed)
+            self.assertIn("semantic_to", detailed)
+            self.assertIn("transitions", detailed)
+            self.assertGreaterEqual(len(detailed["transitions"]), 1)
+            self.assertIsInstance(detailed["dominant_transition"], str)
 
 
 if __name__ == "__main__":
