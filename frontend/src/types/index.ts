@@ -29,30 +29,55 @@ export type LeafletBoundsTuple = [[number, number], [number, number]]
 
 export interface BackendSearchRequest {
   query: string
+  bbox?: number[] | null
+  date_from?: string | null
+  date_to?: string | null
   top_k?: number
 }
 
 export interface BackendSearchResult {
   tile_id: string
   score: number
+  acquisition_date?: string | null
+  cloud_cover?: number | null
   bbox: number[] | null
+  preview_url?: string | null
+  before_image_url?: string | null
+  after_image_url?: string | null
   metadata: Record<string, unknown>
 }
 
+export interface BackendSearchResponse {
+  query: string
+  total: number
+  results: BackendSearchResult[]
+}
+
 export interface BackendComparisonRequest {
-  t1_path: string
-  t2_path: string
+  tile_id?: string | null
+  scene_a_id?: string | null
+  scene_b_id?: string | null
   threshold?: number
 }
 
 export interface BackendComparisonResponse {
-  geojson: Record<string, unknown>
-  changed_area_sq_m: number | null
-  metadata: Record<string, unknown>
+  comparison_id?: string
+  registration_error_px?: number
+  changed_area_sqm?: number | null
+  changed_area_sq_m?: number | null
+  confidence?: number | null
+  before_image_url?: string | null
+  after_image_url?: string | null
+  mask_image_url?: string | null
+  change_geojson?: Record<string, unknown>
+  geojson?: Record<string, unknown>
+  metadata?: Record<string, unknown>
 }
 
 export interface BackendHealthResponse {
   status: string
+  models?: Record<string, boolean>
+  indexed_tiles_count?: number
 }
 
 // ---------------------------------------------------------------------------

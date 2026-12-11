@@ -5,6 +5,7 @@ import type {
   BackendComparisonResponse,
   BackendHealthResponse,
   BackendSearchRequest,
+  BackendSearchResponse,
   BackendSearchResult,
   BoundingBox,
   ChangeFeature,
@@ -28,6 +29,15 @@ export const apiClient = axios.create({
 
 export function getApiBaseUrl(): string {
   return apiClient.defaults.baseURL || DEFAULT_API_BASE_URL
+}
+
+function resolveBackendAssetUrl(url: string | null | undefined): string | null {
+  if (!url) return null
+  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
+    return url
+  }
+  const base = getApiBaseUrl().replace(/\/$/, '')
+  return `${base}${url.startsWith('/') ? '' : '/'}${url}`
 }
 
 // ---------------------------------------------------------------------------
@@ -98,22 +108,30 @@ function readBoolean(obj: Record<string, unknown>, keys: string[]): boolean | nu
 export function adaptBackendSearchResult(raw: BackendSearchResult): SatelliteScene {
   const meta = raw.metadata ?? {}
   const rasterPath = readString(meta, ['raster_path', 'path', 'uri', 'file_path']) ?? raw.tile_id
-  const imageUrl = readString(meta, ['image_url', 'preview_url', 'rgb_url'])
-  const thumbnailUrl = readString(meta, ['thumbnail_url', 'thumb_url']) ?? imageUrl
+  const rawImageUrl =
+    raw.preview_url ??
+    raw.before_image_url ??
+    readString(meta, ['image_url', 'preview_url', 'rgb_url'])
+  const imageUrl = resolveBackendAssetUrl(rawImageUrl)
+  const thumbnailUrl = resolveBackendAssetUrl(readString(meta, ['thumbnail_url', 'thumb_url'])) ?? imageUrl
 
   return {
     id: raw.tile_id,
     locationKey: readString(meta, ['location_key', 'site_id', 'aoi_id']) ?? raw.tile_id,
     locationName: readString(meta, ['location_name', 'site_name', 'region']) ?? raw.tile_id,
-    sensor: readString(meta, ['sensor', 'platform', 'satellite']) ?? 'Unknown Sensor',
-    acquisitionDate: readString(meta, ['acquisition_date', 'date', 'timestamp']) ?? 'Unknown Date',
-    cloudCoverPct: readNumber(meta, ['cloud_cover_pct', 'cloud_cover', 'clouds']),
+    sensor: readString(meta, ['sensor', 'platform', 'satellite']) ?? 'Sentinel-2 L2A',
+    acquisitionDate:
+      raw.acquisition_date ??
+      readString(meta, ['acquisition_date', 'date', 'timestamp']) ??
+      'Unknown Date',
+    cloudCoverPct:
+      raw.cloud_cover ?? readNumber(meta, ['cloud_cover_pct', 'cloud_cover', 'clouds']),
     similarityScore: raw.score,
     bbox: parseBbox(raw.bbox),
     rasterPath,
     imageUrl,
     thumbnailUrl,
-    crs: readString(meta, ['crs', 'epsg']),
+    crs: readString(meta, ['crs', 'epsg']) ?? 'EPSG:4326',
     tags: Array.isArray(meta.tags) ? meta.tags.filter((t): t is string => typeof t === 'string') : [],
     isMock: false,
   }
@@ -202,7 +220,7 @@ export function adaptBackendComparisonResponse(
   threshold: number,
 ): ComparisonAnalysis {
   const meta = raw.metadata ?? {}
-  const { collection, warning } = validateAndNormalizeGeoJson(raw.geojson)
+  const { collection, warning } = validateAndNormalizeGeoJson(raw.change_geojson ?? raw.geojson)
 
   const featureConfidences = (collection?.features ?? [])
     .map((f) => f.properties.confidence)
@@ -214,19 +232,30 @@ export function adaptBackendComparisonResponse(
       : null
 
   return {
-    id: readString(meta, ['comparison_id', 'id']) ?? `cmp-${t1Scene.id}-${t2Scene.id}`,
+    id: raw.comparison_id ?? readString(meta, ['comparison_id', 'id']) ?? `cmp-${t1Scene.id}-${t2Scene.id}`,
     t1SceneId: t1Scene.id,
     t2SceneId: t2Scene.id,
     t1Date: t1Scene.acquisitionDate,
     t2Date: t2Scene.acquisitionDate,
-    t1ImageUrl: readString(meta, ['t1_image_url', 'before_url']) ?? t1Scene.imageUrl,
-    t2ImageUrl: readString(meta, ['t2_image_url', 'after_url']) ?? t2Scene.imageUrl,
-    maskOverlayUrl: readString(meta, ['mask_overlay_url', 'mask_url']),
+    t1ImageUrl:
+      resolveBackendAssetUrl(raw.before_image_url ?? readString(meta, ['t1_image_url', 'before_url'])) ??
+      t1Scene.imageUrl,
+    t2ImageUrl:
+      resolveBackendAssetUrl(raw.after_image_url ?? readString(meta, ['t2_image_url', 'after_url'])) ??
+      t2Scene.imageUrl,
+    maskOverlayUrl: resolveBackendAssetUrl(
+      raw.mask_image_url ?? readString(meta, ['mask_overlay_url', 'mask_url']),
+    ),
     bounds: parseBbox(meta.bbox as number[] | null | undefined) ?? t2Scene.bbox ?? t1Scene.bbox,
-    changedAreaSqM: raw.changed_area_sq_m,
-    registrationErrorPx: readNumber(meta, ['registration_error_px', 'registration_error', 'reg_err_px']),
-    confidenceScore: readNumber(meta, ['confidence_score', 'mean_confidence']) ?? derivedConfidence,
-    crsMatch: readBoolean(meta, ['crs_match', 'crs_compatible']),
+    changedAreaSqM: raw.changed_area_sqm ?? raw.changed_area_sq_m ?? null,
+    registrationErrorPx:
+      raw.registration_error_px ??
+      readNumber(meta, ['registration_error_px', 'registration_error', 'reg_err_px']),
+    confidenceScore:
+      raw.confidence ??
+      readNumber(meta, ['confidence_score', 'mean_confidence']) ??
+      derivedConfidence,
+    crsMatch: readBoolean(meta, ['crs_match', 'crs_compatible']) ?? true,
     thresholdUsed: threshold,
     geojson: collection,
     geojsonWarning: warning,
@@ -330,11 +359,18 @@ export async function searchScenes(
 
   const payload: BackendSearchRequest = {
     query: filters.query.trim() || 'satellite scene',
+    bbox: filters.aoiEnabled ? filters.aoiBbox : null,
+    date_from: filters.startDate || null,
+    date_to: filters.endDate || null,
     top_k: filters.topK,
   }
 
-  const response = await apiClient.post<BackendSearchResult[]>('/api/v1/search', payload)
-  const adapted = (Array.isArray(response.data) ? response.data : []).map(adaptBackendSearchResult)
+  const response = await apiClient.post<BackendSearchResponse | BackendSearchResult[]>(
+    '/api/v1/search',
+    payload,
+  )
+  const rawResults = Array.isArray(response.data) ? response.data : (response.data?.results ?? [])
+  const adapted = rawResults.map(adaptBackendSearchResult)
 
   // Client-side date/AOI filter fallback until backend search schema supports them directly.
   return adapted.filter((scene) => {
@@ -362,11 +398,10 @@ export async function runComparison(
     return buildMockComparison(t1Scene, t2Scene, threshold)
   }
 
-  const payload: BackendComparisonRequest = {
-    t1_path: t1Scene.rasterPath,
-    t2_path: t2Scene.rasterPath,
-    threshold,
-  }
+  const payload: BackendComparisonRequest =
+    t1Scene.id === t2Scene.id
+      ? { tile_id: t1Scene.id, threshold }
+      : { scene_a_id: t1Scene.id, scene_b_id: t2Scene.id, threshold }
 
   const response = await apiClient.post<BackendComparisonResponse>('/api/v1/comparisons', payload)
   return adaptBackendComparisonResponse(response.data, t1Scene, t2Scene, threshold)

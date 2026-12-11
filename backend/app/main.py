@@ -281,6 +281,16 @@ def _mock_search(request: SearchRequest) -> list[SearchResult]:
                 metadata={
                     "scene_a_id": tile["scene_a_id"],
                     "scene_b_id": tile["scene_b_id"],
+                    "location_key": tile["tile_id"],
+                    "location_name": tile["description"].split()[0:3] and " ".join(tile["description"].split()[0:3]).title(),
+                    "sensor": "Sentinel-2 L2A",
+                    "acquisition_date": tile["acquisition_date"],
+                    "cloud_cover_pct": tile["cloud_cover"],
+                    "image_url": before_url,
+                    "before_image_url": before_url,
+                    "after_image_url": after_url,
+                    "raster_path": tile["tile_id"],
+                    "tags": tile["description"].split(),
                     "source": "mock",
                 },
             )
@@ -301,6 +311,8 @@ def _resolve_tile_entry(request: ComparisonRequest) -> dict[str, Any]:
 
     pair_key = (request.scene_a_id.strip(), request.scene_b_id.strip())  # type: ignore[union-attr]
     tile = _TILE_BY_PAIR.get(pair_key)
+    if tile is None and pair_key[0] in _TILE_BY_ID and pair_key[1] in _TILE_BY_ID:
+        tile = _TILE_BY_ID[pair_key[0]]
     if tile is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
