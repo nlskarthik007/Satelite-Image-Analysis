@@ -36,6 +36,12 @@ class SearchRequest(BaseModel):
         default=None,
         description="Optional inclusive acquisition end date (YYYY-MM-DD).",
     )
+    max_cloud_cover: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description="Optional maximum cloud cover percentage (0-100).",
+    )
     top_k: int = Field(default=5, ge=1, le=50, description="Number of ranked tiles to return.")
 
     @field_validator("query")

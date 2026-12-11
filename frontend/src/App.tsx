@@ -1,3 +1,4 @@
+import axios from 'axios'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Columns2,
@@ -32,6 +33,7 @@ const INITIAL_FILTERS: SearchFilters = {
   query: '',
   startDate: '',
   endDate: '',
+  maxCloudCover: 25,
   aoiEnabled: false,
   aoiBbox: DEFAULT_AOI_BBOX,
   topK: 24,
@@ -70,6 +72,8 @@ export function App() {
   const [fitRequestToken, setFitRequestToken] = useState<number>(0)
   const [focusBoundsOverride, setFocusBoundsOverride] = useState<LeafletBoundsTuple | null>(null)
   const currentMapBboxRef = useRef<BoundingBox | null>(null)
+  const searchAbortRef = useRef<AbortController | null>(null)
+  const compareAbortRef = useRef<AbortController | null>(null)
   const [hasMapBounds, setHasMapBounds] = useState<boolean>(false)
 
   const executeComparison = useCallback(
@@ -78,10 +82,15 @@ export function App() {
       afterScene: SatelliteScene,
       threshold: number,
     ) => {
+      compareAbortRef.current?.abort()
+      const controller = new AbortController()
+      compareAbortRef.current = controller
+
       setComparisonLoading(true)
       setComparisonError(null)
       try {
-        const analysis = await runComparison(beforeScene, afterScene, threshold)
+        const analysis = await runComparison(beforeScene, afterScene, threshold, controller.signal)
+        if (controller.signal.aborted) return
         setComparison(analysis)
         const firstRegion =
           analysis.geojson?.features.find(
@@ -91,11 +100,14 @@ export function App() {
         setFocusBoundsOverride(null)
         setFitRequestToken((n) => n + 1)
       } catch (err) {
+        if (axios.isCancel(err) || controller.signal.aborted) return
         setComparisonError(formatApiError(err))
         setComparison(null)
         setSelectedRegionId(null)
       } finally {
-        setComparisonLoading(false)
+        if (!controller.signal.aborted) {
+          setComparisonLoading(false)
+        }
       }
     },
     [],
@@ -103,18 +115,26 @@ export function App() {
 
   const executeSearch = useCallback(
     async (activeFilters: SearchFilters): Promise<SatelliteScene[]> => {
+      searchAbortRef.current?.abort()
+      const controller = new AbortController()
+      searchAbortRef.current = controller
+
       setSearchLoading(true)
       setSearchError(null)
       try {
-        const result = await searchScenes(activeFilters)
+        const result = await searchScenes(activeFilters, controller.signal)
+        if (controller.signal.aborted) return []
         setScenes(result)
         return result
       } catch (err) {
+        if (axios.isCancel(err) || controller.signal.aborted) return []
         setSearchError(formatApiError(err))
         setScenes([])
         return []
       } finally {
-        setSearchLoading(false)
+        if (!controller.signal.aborted) {
+          setSearchLoading(false)
+        }
       }
     },
     [],

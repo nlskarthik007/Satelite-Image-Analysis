@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
@@ -23,6 +24,7 @@ TILE_SIZE = 256
 DEFAULT_SPAN_DEG = 0.012  # ~2.5 km x 2.5 km at 10 m Sentinel-2 GSD (~256 px)
 
 _GEOCODE_CACHE: dict[str, dict[str, Any] | None] = {}
+_STAC_SEARCH_CACHE: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
 
 
 def _slugify(text: str) -> str:
@@ -147,6 +149,21 @@ def fetch_sentinel2_scenes(
     location_name: str | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch up to max_scenes cloud-filtered Sentinel-2 dates across [date_from, date_to]."""
+    cache_key = (
+        round(bbox[0], 3),
+        round(bbox[1], 3),
+        round(bbox[2], 3),
+        round(bbox[3], 3),
+        date_from,
+        date_to,
+        round(float(max_cloud_cover), 1),
+        int(max_scenes),
+        location_key or "",
+    )
+    cached = _STAC_SEARCH_CACHE.get(cache_key)
+    if cached is not None and all(Path(s["image_path"]).is_file() for s in cached):
+        return [dict(s) for s in cached]
+
     client = Client.open(EARTH_SEARCH_STAC_URL)
     search = client.search(
         collections=[SENTINEL2_COLLECTION],
@@ -176,28 +193,32 @@ def fetch_sentinel2_scenes(
     loc_key = location_key or f"aoi_{bbox[0]:.2f}_{bbox[1]:.2f}".replace("-", "m").replace(".", "p")
     loc_label = location_name or loc_key.replace("_", " ").title()
 
-    scenes: list[dict[str, Any]] = []
-    for item in chosen:
+    def _download_one(item: Any) -> dict[str, Any]:
         acq_date = str(item.properties.get("datetime", ""))[:10]
         cloud = round(float(item.properties.get("eo:cloud_cover", 0.0)), 2)
         scene_uid = f"{loc_key}_{item.id}"
         png_path = previews_dir / f"{scene_uid}.png"
         _crop_cog_to_png(item.assets["visual"].href, bbox, png_path)
-        scenes.append(
-            {
-                "scene_id": scene_uid,
-                "stac_item_id": item.id,
-                "location_key": loc_key,
-                "location_name": f"{loc_label} ({acq_date})",
-                "acquisition_date": acq_date,
-                "cloud_cover": cloud,
-                "bbox": bbox,
-                "image_url": f"/static/previews/{scene_uid}.png",
-                "image_path": str(png_path),
-                "sensor": "Sentinel-2 L2A (STAC)",
-                "source": "earth-search-stac",
-            }
-        )
+        return {
+            "scene_id": scene_uid,
+            "stac_item_id": item.id,
+            "location_key": loc_key,
+            "location_name": f"{loc_label} ({acq_date})",
+            "acquisition_date": acq_date,
+            "cloud_cover": cloud,
+            "bbox": bbox,
+            "image_url": f"/static/previews/{scene_uid}.png",
+            "image_path": str(png_path),
+            "sensor": "Sentinel-2 L2A (STAC)",
+            "source": "earth-search-stac",
+        }
+
+    with ThreadPoolExecutor(max_workers=min(4, max(1, len(chosen)))) as pool:
+        scenes = list(pool.map(_download_one, chosen))
+
+    if len(_STAC_SEARCH_CACHE) >= 32:
+        _STAC_SEARCH_CACHE.pop(next(iter(_STAC_SEARCH_CACHE)))
+    _STAC_SEARCH_CACHE[cache_key] = [dict(s) for s in scenes]
     return scenes
 
 

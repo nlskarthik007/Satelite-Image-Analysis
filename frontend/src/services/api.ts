@@ -300,18 +300,23 @@ export async function checkBackendHealth(): Promise<{ ok: boolean; statusText: s
   }
 }
 
-export async function searchScenes(filters: SearchFilters): Promise<SatelliteScene[]> {
+export async function searchScenes(
+  filters: SearchFilters,
+  signal?: AbortSignal,
+): Promise<SatelliteScene[]> {
   const payload: BackendSearchRequest = {
     query: filters.query.trim() || 'satellite scene',
     bbox: filters.aoiEnabled ? filters.aoiBbox : null,
     date_from: filters.startDate || null,
     date_to: filters.endDate || null,
+    max_cloud_cover: filters.maxCloudCover,
     top_k: filters.topK,
   }
 
   const response = await apiClient.post<BackendSearchResponse | BackendSearchResult[]>(
     '/api/v1/search',
     payload,
+    { signal },
   )
   const rawResults = Array.isArray(response.data) ? response.data : (response.data?.results ?? [])
   const adapted = rawResults.map(adaptBackendSearchResult)
@@ -323,7 +328,14 @@ export async function searchScenes(filters: SearchFilters): Promise<SatelliteSce
     if (filters.endDate && scene.acquisitionDate !== 'Unknown Date' && scene.acquisitionDate > filters.endDate) {
       return false
     }
-    if (filters.aoiEnabled && scene.bbox && !bboxesIntersect(scene.bbox, filters.aoiBbox)) {
+    if (
+      filters.maxCloudCover < 100 &&
+      scene.cloudCoverPct !== null &&
+      scene.cloudCoverPct > filters.maxCloudCover
+    ) {
+      return false
+    }
+    if (filters.aoiEnabled && !filters.query.trim() && scene.bbox && !bboxesIntersect(scene.bbox, filters.aoiBbox)) {
       return false
     }
     return true
@@ -334,12 +346,15 @@ export async function runComparison(
   t1Scene: SatelliteScene,
   t2Scene: SatelliteScene,
   threshold: number,
+  signal?: AbortSignal,
 ): Promise<ComparisonAnalysis> {
   const payload: BackendComparisonRequest =
     t1Scene.id === t2Scene.id
       ? { tile_id: t1Scene.id, threshold }
       : { scene_a_id: t1Scene.id, scene_b_id: t2Scene.id, threshold }
 
-  const response = await apiClient.post<BackendComparisonResponse>('/api/v1/comparisons', payload)
+  const response = await apiClient.post<BackendComparisonResponse>('/api/v1/comparisons', payload, {
+    signal,
+  })
   return adaptBackendComparisonResponse(response.data, t1Scene, t2Scene, threshold)
 }

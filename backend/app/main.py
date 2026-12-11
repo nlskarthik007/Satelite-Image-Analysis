@@ -318,9 +318,21 @@ def _expand_query_tokens(query: str) -> set[str]:
 
 
 def _parse_natural_query(raw_query: str) -> dict[str, Any]:
-    """Decode natural-language text into place entity, semantic intent tokens, and dates."""
+    """Decode natural-language text into coordinates, place entity, intent tokens, dates, and cloud limit."""
     cleaned = raw_query.strip()
     lowered = cleaned.lower()
+
+    # Direct coordinate query support: e.g. "17.385, 78.486" or "12.97 77.59"
+    coord_match = re.fullmatch(
+        r"\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*",
+        cleaned,
+    )
+    coords: tuple[float, float] | None = None
+    if coord_match:
+        lat = float(coord_match.group(1))
+        lon = float(coord_match.group(2))
+        if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+            coords = (lat, lon)
 
     years = [int(y) for y in re.findall(r"\b(201[7-9]|202[0-9])\b", lowered)]
     inferred_date_from: str | None = None
@@ -337,28 +349,35 @@ def _parse_natural_query(raw_query: str) -> dict[str, Any]:
             inferred_date_from = f"{y}-01-01"
             inferred_date_to = f"{y}-12-31"
 
-    # Strip years/ISO dates before extracting place tokens
+    inferred_cloud: float | None = None
+    if any(phrase in lowered for phrase in ("cloud-free", "cloudless", "clear sky", "low cloud")):
+        inferred_cloud = 10.0
+
+    # Strip years/ISO dates and coordinates before extracting place tokens
     text_wo_dates = re.sub(r"\b\d{4}(?:-\d{2}-\d{2})?\b", " ", lowered)
     tokens = [tok.strip(".,!?\"'()[]{}") for tok in text_wo_dates.split()]
     tokens = [t for t in tokens if t]
 
     place_tokens: list[str] = []
     intent_tokens: set[str] = set()
-    for tok in tokens:
-        if tok in _LAND_COVER_WORDS:
-            intent_tokens.add(tok)
-            intent_tokens.update(_QUERY_SYNONYMS.get(tok, set()))
-            continue
-        if tok in _FILLER_WORDS:
-            continue
-        place_tokens.append(tok)
+    if coords is None:
+        for tok in tokens:
+            if tok in _LAND_COVER_WORDS:
+                intent_tokens.add(tok)
+                intent_tokens.update(_QUERY_SYNONYMS.get(tok, set()))
+                continue
+            if tok in _FILLER_WORDS or tok in {"clear", "cloud", "cloud-free", "cloudless"}:
+                continue
+            place_tokens.append(tok)
 
     place_query = " ".join(place_tokens).strip()
     return {
+        "coords": coords,
         "place_query": place_query,
         "intent_tokens": intent_tokens,
         "date_from": inferred_date_from,
         "date_to": inferred_date_to,
+        "max_cloud_cover": inferred_cloud,
     }
 
 
@@ -405,25 +424,27 @@ def _fetch_dynamic_scenes_for_request(
     date_to: str,
     location_key: str,
     location_name: str,
+    max_cloud_cover: float = 25.0,
     max_scenes: int = 4,
 ) -> list[dict[str, Any]]:
-    """Fetch and cache multi-date Sentinel-2 scenes for a (bbox, date_from, date_to) key."""
+    """Fetch and cache multi-date Sentinel-2 scenes for a (bbox, date_from, date_to, cloud) key."""
     cache_key = (
         f"{location_key}|{bbox[0]:.3f},{bbox[1]:.3f},{bbox[2]:.3f},{bbox[3]:.3f}"
-        f"|{date_from}|{date_to}"
+        f"|{date_from}|{date_to}|c{max_cloud_cover:.0f}"
     )
     if cache_key in _DYNAMIC_STAC_SCENES:
         scenes = _DYNAMIC_STAC_SCENES[cache_key]
-        for sc in scenes:
-            _SCENE_REGISTRY[sc["scene_id"]] = sc
-        return scenes
+        if all(Path(sc["image_path"]).is_file() for sc in scenes):
+            for sc in scenes:
+                _SCENE_REGISTRY[sc["scene_id"]] = sc
+            return scenes
 
     scenes = stac_fetcher.fetch_sentinel2_scenes(
         bbox=bbox,
         date_from=date_from,
         date_to=date_to,
         previews_dir=PREVIEWS_DIR,
-        max_cloud_cover=25.0,
+        max_cloud_cover=max_cloud_cover,
         max_scenes=max_scenes,
         location_key=location_key,
         location_name=location_name,
@@ -497,28 +518,31 @@ def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
     parsed = _parse_natural_query(request.query)
     date_from = request.date_from or parsed["date_from"] or DEFAULT_DATE_FROM
     date_to = request.date_to or parsed["date_to"] or DEFAULT_DATE_TO
+    max_cloud = (
+        float(request.max_cloud_cover)
+        if request.max_cloud_cover is not None
+        else float(parsed.get("max_cloud_cover") or 25.0)
+    )
     has_custom_dates = bool(request.date_from or request.date_to or parsed["date_from"] or parsed["date_to"])
 
-    # 1. Explicit AOI bounding box -> fetch multi-date Sentinel-2 scenes for that exact box & dates.
-    if request.bbox is not None:
-        mid_lon = (request.bbox[0] + request.bbox[2]) / 2.0
-        mid_lat = (request.bbox[1] + request.bbox[3]) / 2.0
-        loc_key = (
-            f"aoi_{mid_lon:.3f}_{mid_lat:.3f}"
-            .replace("-", "m")
-            .replace(".", "p")
-        )
+    # 1. Direct coordinates in query -> fetch multi-date Sentinel-2 scenes immediately.
+    if parsed.get("coords") is not None:
+        lat, lon = parsed["coords"]
+        span = stac_fetcher.DEFAULT_SPAN_DEG
+        coord_bbox = [round(lon - span, 4), round(lat - span, 4), round(lon + span, 4), round(lat + span, 4)]
+        loc_key = f"coord_{lon:.3f}_{lat:.3f}".replace("-", "m").replace(".", "p")
         try:
             dynamic_scenes = _fetch_dynamic_scenes_for_request(
-                bbox=request.bbox,
+                bbox=coord_bbox,
                 date_from=date_from,
                 date_to=date_to,
                 location_key=loc_key,
-                location_name=f"Tile ({mid_lat:.2f}°, {mid_lon:.2f}°)",
+                location_name=f"Coords ({lat:.3f}°, {lon:.3f}°)",
+                max_cloud_cover=max_cloud,
                 max_scenes=4,
             )
             if dynamic_scenes:
-                return [_scene_to_search_result(sc, score=0.97) for sc in dynamic_scenes[: request.top_k]]
+                return [_scene_to_search_result(sc, score=0.99) for sc in dynamic_scenes[: request.top_k]]
         except Exception:
             pass
 
@@ -534,6 +558,7 @@ def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
                     date_to=date_to,
                     location_key=place["slug"],
                     location_name=place["name"],
+                    max_cloud_cover=max_cloud,
                     max_scenes=4,
                 )
                 if dynamic_scenes:
@@ -543,6 +568,30 @@ def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
                     ]
             except Exception:
                 pass
+
+    # 3. Explicit AOI bounding box (e.g. Pick Tile or Use Map View filter) -> fetch scenes for box.
+    if request.bbox is not None:
+        mid_lon = (request.bbox[0] + request.bbox[2]) / 2.0
+        mid_lat = (request.bbox[1] + request.bbox[3]) / 2.0
+        loc_key = (
+            f"aoi_{mid_lon:.3f}_{mid_lat:.3f}"
+            .replace("-", "m")
+            .replace(".", "p")
+        )
+        try:
+            dynamic_scenes = _fetch_dynamic_scenes_for_request(
+                bbox=request.bbox,
+                date_from=date_from,
+                date_to=date_to,
+                location_key=loc_key,
+                location_name=f"Tile ({mid_lat:.2f}°, {mid_lon:.2f}°)",
+                max_cloud_cover=max_cloud,
+                max_scenes=4,
+            )
+            if dynamic_scenes:
+                return [_scene_to_search_result(sc, score=0.97) for sc in dynamic_scenes[: request.top_k]]
+        except Exception:
+            pass
 
     query_tokens = _expand_query_tokens(request.query) | set(parsed["intent_tokens"])
     scored: list[tuple[float, dict[str, Any]]] = []
@@ -795,6 +844,9 @@ def _run_search_pipeline(request: SearchRequest) -> list[SearchResult]:
     return _search_real_catalog(request)
 
 
+_COMPARISON_CACHE: dict[tuple[str, str, float], ComparisonResponse] = {}
+
+
 def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
     """Orchestrate CRS check, alignment check, SiameseUNet inference, and GeoJSON export."""
     tile = _resolve_tile_entry(request)
@@ -802,6 +854,11 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
     after_url = tile["after_image_url"]
     t1_path = Path(tile["before_path"]) if tile.get("before_path") else PREVIEWS_DIR / f"{tile['tile_id']}_A.png"
     t2_path = Path(tile["after_path"]) if tile.get("after_path") else PREVIEWS_DIR / f"{tile['tile_id']}_B.png"
+
+    cache_key = (str(t1_path.resolve()), str(t2_path.resolve()), round(float(request.threshold), 2))
+    cached = _COMPARISON_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
     if not t1_path.is_file() or not t2_path.is_file():
         raise HTTPException(
@@ -877,7 +934,7 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
     comparison_id = tile["comparison_id"]
     mask_url = _save_binary_mask_png(mask_array, comparison_id, img_a=img_a_rgb, img_b=img_b_rgb)
 
-    return ComparisonResponse(
+    response = ComparisonResponse(
         comparison_id=comparison_id,
         registration_error_px=round(reg_error, 4),
         changed_area_sqm=changed_area_sqm,
@@ -887,6 +944,10 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
         mask_image_url=mask_url,
         change_geojson=mask_geojson,
     )
+    if len(_COMPARISON_CACHE) >= 64:
+        _COMPARISON_CACHE.pop(next(iter(_COMPARISON_CACHE)))
+    _COMPARISON_CACHE[cache_key] = response
+    return response
 
 
 _ensure_static_directories()

@@ -20,10 +20,10 @@ import { formatBboxDetailed, formatBboxShort } from '../utils/geo'
 
 const EXAMPLE_SEARCH_QUERIES = [
   'Hyderabad',
+  'vegetation loss in bangalore 2023 to 2024',
   'Dubai',
   'built-up areas',
-  'coastal port',
-  'dense vegetation',
+  '17.385, 78.486',
 ]
 
 interface SearchPanelProps {
@@ -112,6 +112,18 @@ export function SearchPanel({
     onSearch(next)
   }
 
+  const handleCloudChange = (value: number) => {
+    const next = { ...filters, maxCloudCover: value }
+    onFiltersChange(next)
+    onSearch(next)
+  }
+
+  const handleDatePreset = (startDate: string, endDate: string) => {
+    const next = { ...filters, startDate, endDate }
+    onFiltersChange(next)
+    onSearch(next)
+  }
+
   const handleAoiToggle = () => {
     const next = { ...filters, aoiEnabled: !filters.aoiEnabled }
     onFiltersChange(next)
@@ -121,6 +133,7 @@ export function SearchPanel({
   const activeFilterCount =
     (filters.startDate ? 1 : 0) +
     (filters.endDate ? 1 : 0) +
+    (filters.maxCloudCover !== 25 ? 1 : 0) +
     (filters.aoiEnabled ? 1 : 0)
 
   const hasAnySearchOrFilter =
@@ -159,7 +172,7 @@ export function SearchPanel({
               type="text"
               value={filters.query}
               onChange={(e) => onFiltersChange({ ...filters, query: e.target.value })}
-              placeholder="City, place, or feature (e.g. Hyderabad, Dubai, port)..."
+              placeholder="Place, coords (17.38, 78.48), or NL query..."
               aria-label="Search satellite imagery"
               className="w-full rounded-lg border border-slate-700/90 bg-slate-950 py-2 pr-3 pl-8 text-sm text-slate-100 placeholder-slate-500 transition-colors focus:border-cyan-400 focus:outline-none"
             />
@@ -249,6 +262,59 @@ export function SearchPanel({
                     className="w-full rounded-md border border-slate-700/80 bg-slate-900 px-2 py-1.5 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
                   />
                 </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-500">Quick dates:</span>
+                {[
+                  { label: '2024', from: '2024-01-01', to: '2024-12-31' },
+                  { label: '2023–24', from: '2023-01-01', to: '2024-12-31' },
+                  { label: 'All', from: '', to: '' },
+                ].map((preset) => {
+                  const active = filters.startDate === preset.from && filters.endDate === preset.to
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => handleDatePreset(preset.from, preset.to)}
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
+                          : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-md bg-slate-900/70 px-2.5 py-2">
+                <span className="flex items-center gap-1.5 text-xs text-slate-300">
+                  <Cloud className="h-3.5 w-3.5 text-slate-400" />
+                  Max cloud
+                </span>
+                <div className="flex items-center gap-1">
+                  {[
+                    { label: '10%', value: 10 },
+                    { label: '25%', value: 25 },
+                    { label: '50%', value: 50 },
+                    { label: 'Any', value: 100 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => handleCloudChange(opt.value)}
+                      className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        filters.maxCloudCover === opt.value
+                          ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
+                          : 'bg-slate-950 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="space-y-1.5 rounded-md bg-slate-900/70 p-2.5">

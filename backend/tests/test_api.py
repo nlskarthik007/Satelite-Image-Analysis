@@ -382,6 +382,16 @@ class BackendApiProductionTests(unittest.TestCase):
         self.assertEqual(parsed_urban["place_query"].lower(), "bangalore")
         self.assertIn("urban", parsed_urban["intent_tokens"])
 
+        parsed_coords = _parse_natural_query("17.385, 78.486")
+        self.assertEqual(parsed_coords["coords"], (17.385, 78.486))
+        self.assertEqual(parsed_coords["place_query"], "")
+
+        parsed_clear = _parse_natural_query("cloud-free bangalore 2024")
+        self.assertEqual(parsed_clear["place_query"].lower(), "bangalore")
+        self.assertEqual(parsed_clear["max_cloud_cover"], 10.0)
+        self.assertEqual(parsed_clear["date_from"], "2024-01-01")
+        self.assertEqual(parsed_clear["date_to"], "2024-12-31")
+
         # Synthetic 256x256 RGB pairs:
         # Region 1 (rows 20..80, cols 20..80): green forest -> bright concrete (infrastructure)
         # Region 2 (rows 150..210, cols 150..210): green forest -> dark brown soil (vegetation_loss)
