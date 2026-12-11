@@ -38,6 +38,7 @@ DATA_DIR = PROJECT_ROOT / "data"
 PREVIEWS_DIR = DATA_DIR / "previews"
 OUTPUTS_DIR = DATA_DIR / "outputs"
 WEIGHTS_PATH = PROJECT_ROOT / "weights" / "siamese_unet.pth"
+SECOND_WEIGHTS_PATH = PROJECT_ROOT / "weights" / "second_siamese_unet.pth"
 FAISS_INDEX_PATH = DATA_DIR / "tiles.faiss"
 STAC_MANIFEST_PATH = PREVIEWS_DIR / "stac_tiles.json"
 STAC_SCENES_MANIFEST_PATH = PREVIEWS_DIR / "stac_scenes.json"
@@ -867,7 +868,12 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
     t1_path = Path(tile["before_path"]) if tile.get("before_path") else PREVIEWS_DIR / f"{tile['tile_id']}_A.png"
     t2_path = Path(tile["after_path"]) if tile.get("after_path") else PREVIEWS_DIR / f"{tile['tile_id']}_B.png"
 
-    cache_key = (str(t1_path.resolve()), str(t2_path.resolve()), round(float(request.threshold), 2))
+    cache_key = (
+        str(t1_path.resolve()),
+        str(t2_path.resolve()),
+        round(float(request.threshold), 2),
+        SECOND_WEIGHTS_PATH.is_file(),
+    )
     cached = _COMPARISON_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -946,6 +952,18 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
     comparison_id = tile["comparison_id"]
     mask_url = _save_binary_mask_png(mask_array, comparison_id, img_a=img_a_rgb, img_b=img_b_rgb)
 
+    semantic_transitions: dict[str, int] = {}
+    detailed_fn = getattr(infer_cd, "predict_change_detailed", None)
+    if SECOND_WEIGHTS_PATH.is_file() and callable(detailed_fn):
+        try:
+            scd_out = detailed_fn(t1_path, t2_path, weights_path=SECOND_WEIGHTS_PATH)
+            if isinstance(scd_out, dict) and isinstance(scd_out.get("transitions"), dict):
+                semantic_transitions = {
+                    str(k): int(v) for k, v in scd_out["transitions"].items() if int(v) > 0
+                }
+        except Exception:
+            semantic_transitions = {}
+
     response = ComparisonResponse(
         comparison_id=comparison_id,
         registration_error_px=round(reg_error, 4),
@@ -955,6 +973,7 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
         after_image_url=after_url,
         mask_image_url=mask_url,
         change_geojson=mask_geojson,
+        semantic_transitions=semantic_transitions,
     )
     if len(_COMPARISON_CACHE) >= 64:
         _COMPARISON_CACHE.pop(next(iter(_COMPARISON_CACHE)))

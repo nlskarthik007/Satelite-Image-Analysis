@@ -268,6 +268,10 @@ export function adaptBackendComparisonResponse(
     thresholdUsed: threshold,
     geojson: collection,
     geojsonWarning: warning,
+    semanticTransitions:
+      raw.semantic_transitions && typeof raw.semantic_transitions === 'object'
+        ? raw.semantic_transitions
+        : {},
   }
 }
 

@@ -124,6 +124,10 @@ class ComparisonResponse(BaseModel):
     after_image_url: str
     mask_image_url: str
     change_geojson: dict[str, Any]
+    semantic_transitions: dict[str, int] = Field(
+        default_factory=dict,
+        description="Optional SECOND semantic 'from -> to' pixel transition counts.",
+    )
 
 
 class TileFetchRequest(BaseModel):

@@ -446,6 +446,33 @@ export function InspectorPanel({
                   No vegetation or infrastructure regions detected at the current confidence threshold.
                 </p>
               )}
+
+              {Object.keys(comparison.semanticTransitions).length > 0 && (
+                <div className="mt-2 border-t border-slate-800/80 pt-2.5">
+                  <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                    <span className="font-medium text-slate-300">Semantic Transitions (SECOND)</span>
+                    <span className="text-slate-500">pixels</span>
+                  </div>
+                  <div className="space-y-1">
+                    {Object.entries(comparison.semanticTransitions)
+                      .sort(([, a], [, b]) => b - a)
+                      .slice(0, 5)
+                      .map(([label, px]) => (
+                        <div
+                          key={label}
+                          className="flex items-center justify-between rounded bg-slate-900/70 px-2 py-1 text-[11px]"
+                        >
+                          <span className="truncate text-slate-300">
+                            {label.replace(/\s*->\s*/g, ' → ').replace(/_/g, ' ')}
+                          </span>
+                          <span className="ml-2 shrink-0 font-mono text-cyan-300">
+                            {px.toLocaleString()} px
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

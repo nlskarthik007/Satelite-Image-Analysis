@@ -71,6 +71,7 @@ export interface BackendComparisonResponse {
   mask_image_url?: string | null
   change_geojson?: Record<string, unknown>
   geojson?: Record<string, unknown>
+  semantic_transitions?: Record<string, number>
   metadata?: Record<string, unknown>
 }
 
@@ -176,6 +177,7 @@ export interface ComparisonAnalysis {
   thresholdUsed: number
   geojson: ChangeFeatureCollection | null
   geojsonWarning: string | null
+  semanticTransitions: Record<string, number>
 }
 
 export interface ApiRequestState {

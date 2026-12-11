@@ -166,6 +166,7 @@ class BackendApiProductionTests(unittest.TestCase):
                     "after_image_url",
                     "mask_image_url",
                     "change_geojson",
+                    "semantic_transitions",
                 }
                 self.assertEqual(set(cdata.keys()), expected_keys)
                 self.assertGreater(cdata["changed_area_sqm"], 0.0)
@@ -420,6 +421,41 @@ class BackendApiProductionTests(unittest.TestCase):
         categories = {f["properties"]["category"] for f in fc["features"]}
         self.assertIn("infrastructure", categories)
         self.assertIn("vegetation_loss", categories)
+
+    def test_second_semantic_transitions_wiring_and_fallback(self) -> None:
+        """ComparisonResponse exposes SECOND semantic_transitions when weights exist, else {}."""
+        p1, p2 = _make_textured_pair(PREVIEWS_DIR, PREVIEWS_DIR, "unit_scd_pair")
+        fake_mask = np.zeros((256, 256), dtype=np.uint8)
+        fake_mask[40:100, 40:100] = 1
+        fake_prob = np.full((256, 256), 0.88, dtype=np.float32)
+        try:
+            with patch(
+                "backend.app.main.infer_cd.predict_change",
+                return_value={"binary_mask": fake_mask, "prob_map": fake_prob, "confidence": 0.88},
+            ), patch("backend.app.main.WEIGHTS_PATH", p1), patch(
+                "backend.app.main.SECOND_WEIGHTS_PATH", p1
+            ), patch(
+                "backend.app.main.infer_cd.predict_change_detailed",
+                return_value={
+                    "binary_mask": fake_mask,
+                    "prob_map": fake_prob,
+                    "confidence": 0.88,
+                    "transitions": {"non_veg_ground -> building": 1700, "low_vegetation -> building": 429},
+                },
+            ):
+                resp = self.client.post(
+                    "/api/v1/comparisons",
+                    json={"tile_id": "unit_scd_pair", "threshold": 0.5},
+                )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(
+                resp.json()["semantic_transitions"],
+                {"non_veg_ground -> building": 1700, "low_vegetation -> building": 429},
+            )
+        finally:
+            p1.unlink(missing_ok=True)
+            p2.unlink(missing_ok=True)
+            (OUTPUTS_DIR / "cmp_unit_scd_pair_mask.png").unlink(missing_ok=True)
 
     def test_dynamic_span_km_scaling_and_validation(self) -> None:
         """Dynamic span_km (1..10 km) scales output pixel size at ~10 m/px and validates bounds."""
