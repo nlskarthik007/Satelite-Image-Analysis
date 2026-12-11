@@ -1,10 +1,15 @@
 """Smoke tests for Member 3 FastAPI routes, locked schemas, CORS, and static serving."""
 
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+import numpy as np
+from PIL import Image
 
-from backend.app.main import app
+from backend.app.main import PREVIEWS_DIR, _STAC_TILES, app
 
 
 class BackendApiSmokeTests(unittest.TestCase):
@@ -118,6 +123,58 @@ class BackendApiSmokeTests(unittest.TestCase):
 
         invalid_req = self.client.post("/api/v1/comparisons", json={"threshold": 0.5})
         self.assertEqual(invalid_req.status_code, 422)
+
+    def test_stac_tile_fetch_and_comparison_pipeline(self) -> None:
+        """POST /api/v1/tiles/fetch registers a STAC pair that runs through /api/v1/comparisons."""
+        tile_id = "stac_test_unit"
+        a_path = PREVIEWS_DIR / f"{tile_id}_A.png"
+        b_path = PREVIEWS_DIR / f"{tile_id}_B.png"
+        PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
+        arr_a = np.full((256, 256, 3), 40, dtype=np.uint8)
+        arr_b = arr_a.copy()
+        arr_b[80:140, 80:140] = 220
+        Image.fromarray(arr_a).save(a_path)
+        Image.fromarray(arr_b).save(b_path)
+
+        mock_tile = {
+            "tile_id": tile_id,
+            "comparison_id": f"cmp_{tile_id}",
+            "scene_a_id": "S2A_TEST_A",
+            "scene_b_id": "S2B_TEST_B",
+            "acquisition_date": "2024-12-08",
+            "acquisition_date_a": "2024-02-10",
+            "acquisition_date_b": "2024-12-08",
+            "cloud_cover": 5.2,
+            "bbox": [77.58, 12.96, 77.60, 12.98],
+            "registration_error_px": 0.25,
+            "before_image_url": f"/static/previews/{tile_id}_A.png",
+            "after_image_url": f"/static/previews/{tile_id}_B.png",
+            "source": "earth-search-stac",
+        }
+
+        try:
+            with patch("backend.app.main.stac_fetcher.fetch_sentinel2_pair", return_value=mock_tile), \
+                 patch("backend.app.main.stac_fetcher.save_stac_manifest"):
+                fetch_resp = self.client.post(
+                    "/api/v1/tiles/fetch",
+                    json={"bbox": [77.58, 12.96, 77.60, 12.98], "tile_id": tile_id},
+                )
+            self.assertEqual(fetch_resp.status_code, 200)
+            self.assertEqual(fetch_resp.json()["tile_id"], tile_id)
+
+            cmp_resp = self.client.post(
+                "/api/v1/comparisons",
+                json={"tile_id": tile_id, "threshold": 0.5},
+            )
+            self.assertEqual(cmp_resp.status_code, 200)
+            cmp_data = cmp_resp.json()
+            self.assertGreater(cmp_data["changed_area_sqm"], 0.0)
+            self.assertGreater(cmp_data["confidence"], 0.0)
+            self.assertGreaterEqual(len(cmp_data["change_geojson"]["features"]), 1)
+        finally:
+            _STAC_TILES.pop(tile_id, None)
+            a_path.unlink(missing_ok=True)
+            b_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

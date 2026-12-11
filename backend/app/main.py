@@ -8,7 +8,11 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+import numpy as np
 from PIL import Image, ImageDraw
+from pyproj import Geod
+from rasterio.features import shapes as rasterio_shapes
+from rasterio.transform import from_bounds as rasterio_from_bounds
 
 from backend.app.schemas import (
     ComparisonRequest,
@@ -17,8 +21,10 @@ from backend.app.schemas import (
     SearchRequest,
     SearchResponse,
     SearchResult,
+    TileFetchRequest,
+    TileFetchResponse,
 )
-from backend.app.services import geo_ops, search_service
+from backend.app.services import geo_ops, search_service, stac_fetcher
 from ml import infer_cd
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +33,7 @@ PREVIEWS_DIR = DATA_DIR / "previews"
 OUTPUTS_DIR = DATA_DIR / "outputs"
 WEIGHTS_PATH = PROJECT_ROOT / "weights" / "siamese_unet.pth"
 FAISS_INDEX_PATH = DATA_DIR / "remoteclip.faiss"
+STAC_MANIFEST_PATH = PREVIEWS_DIR / "stac_tiles.json"
 
 MAX_REGISTRATION_ERROR_PX = 5.0
 TILE_IMAGE_SIZE = (256, 256)
@@ -140,6 +147,7 @@ _TILE_BY_ID: dict[str, dict[str, Any]] = {entry["tile_id"]: entry for entry in _
 _TILE_BY_PAIR: dict[tuple[str, str], dict[str, Any]] = {
     (entry["scene_a_id"], entry["scene_b_id"]): entry for entry in _MOCK_CATALOG
 }
+_STAC_TILES: dict[str, dict[str, Any]] = stac_fetcher.load_stac_manifest(STAC_MANIFEST_PATH)
 
 
 def _ensure_static_directories() -> None:
@@ -187,6 +195,77 @@ def _ensure_mock_mask_png(tile: dict[str, Any], comparison_id: str) -> str:
         draw.rectangle((rx1, ry1, rx2, ry2), fill=(239, 68, 68, 170), outline=(254, 202, 202, 255), width=2)
         mask.save(mask_path, format="PNG")
     return f"/static/outputs/{comparison_id}_mask.png"
+
+
+def _save_binary_mask_png(binary_mask: np.ndarray, comparison_id: str) -> str:
+    """Render a 2D {0, 1} mask array into a transparent red RGBA overlay PNG."""
+    _ensure_static_directories()
+    mask_path = OUTPUTS_DIR / f"{comparison_id}_mask.png"
+    h, w = binary_mask.shape[:2]
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    changed = binary_mask > 0
+    rgba[changed] = [239, 68, 68, 170]
+    Image.fromarray(rgba, mode="RGBA").save(mask_path, format="PNG")
+    return f"/static/outputs/{comparison_id}_mask.png"
+
+
+def _estimate_pixel_area_sqm(bbox: list[float], size: int = 256) -> float:
+    """Estimate ground area (m^2) per pixel for a square tile in EPSG:4326."""
+    min_lon, min_lat, max_lon, max_lat = bbox
+    geod = Geod(ellps="WGS84")
+    mid_lat = (min_lat + max_lat) / 2.0
+    mid_lon = (min_lon + max_lon) / 2.0
+    _, _, width_m = geod.inv(min_lon, mid_lat, max_lon, mid_lat)
+    _, _, height_m = geod.inv(mid_lon, min_lat, mid_lon, max_lat)
+    return max(0.0, (abs(width_m) * abs(height_m)) / float(size * size))
+
+
+def _fallback_rgb_change_mask(
+    t1_path: Path,
+    t2_path: Path,
+    threshold: float,
+) -> tuple[np.ndarray, float]:
+    """Compute a lightweight RGB-difference mask on real STAC images when weights are absent."""
+    img_a = np.asarray(Image.open(t1_path).convert("RGB"), dtype=np.float32) / 255.0
+    img_b = np.asarray(Image.open(t2_path).convert("RGB"), dtype=np.float32) / 255.0
+    diff = np.linalg.norm(img_b - img_a, axis=-1) / np.sqrt(3.0)
+    cutoff = max(0.08, min(0.65, threshold * 0.45))
+    binary_mask = (diff >= cutoff).astype(np.uint8)
+    changed_vals = diff[binary_mask == 1]
+    confidence = float(np.clip(changed_vals.mean() * 1.8, 0.0, 0.99)) if changed_vals.size > 0 else 0.0
+    return binary_mask, round(confidence, 4)
+
+
+def _mask_array_to_geojson(
+    binary_mask: np.ndarray,
+    bbox: list[float],
+    confidence: float,
+    tile_id: str,
+) -> dict[str, Any]:
+    """Vectorize a 2D binary mask into an EPSG:4326 GeoJSON FeatureCollection."""
+    h, w = binary_mask.shape[:2]
+    transform = rasterio_from_bounds(*bbox, width=w, height=h)
+    pixel_area = _estimate_pixel_area_sqm(bbox, size=w)
+    features: list[dict[str, Any]] = []
+
+    for geom, val in rasterio_shapes(binary_mask.astype(np.uint8), mask=(binary_mask > 0), transform=transform):
+        if int(val) != 1:
+            continue
+        features.append(
+            {
+                "type": "Feature",
+                "properties": {
+                    "tile_id": tile_id,
+                    "confidence": confidence,
+                    "pixel_area_sqm": round(pixel_area, 2),
+                },
+                "geometry": geom,
+            }
+        )
+        if len(features) >= 250:
+            break
+
+    return {"type": "FeatureCollection", "features": features}
 
 
 def _bboxes_intersect(box_a: list[float], box_b: list[float]) -> bool:
@@ -299,9 +378,10 @@ def _mock_search(request: SearchRequest) -> list[SearchResult]:
 
 
 def _resolve_tile_entry(request: ComparisonRequest) -> dict[str, Any]:
-    """Resolve a tile entry by tile_id or (scene_a_id, scene_b_id), raising 404 if absent."""
+    """Resolve a tile entry from STAC manifest or mock catalog, raising 404 if absent."""
     if request.tile_id:
-        tile = _TILE_BY_ID.get(request.tile_id.strip())
+        tid = request.tile_id.strip()
+        tile = _STAC_TILES.get(tid) or _TILE_BY_ID.get(tid)
         if tile is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -310,9 +390,15 @@ def _resolve_tile_entry(request: ComparisonRequest) -> dict[str, Any]:
         return tile
 
     pair_key = (request.scene_a_id.strip(), request.scene_b_id.strip())  # type: ignore[union-attr]
+    for stac_tile in _STAC_TILES.values():
+        if (stac_tile["scene_a_id"], stac_tile["scene_b_id"]) == pair_key:
+            return stac_tile
+
     tile = _TILE_BY_PAIR.get(pair_key)
     if tile is None and pair_key[0] in _TILE_BY_ID and pair_key[1] in _TILE_BY_ID:
         tile = _TILE_BY_ID[pair_key[0]]
+    if tile is None and pair_key[0] in _STAC_TILES and pair_key[1] in _STAC_TILES:
+        tile = _STAC_TILES[pair_key[0]]
     if tile is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -335,9 +421,15 @@ def _run_search_pipeline(request: SearchRequest) -> list[SearchResult]:
 
 
 def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
-    """Orchestrate alignment check, change inference, and GeoJSON export with mock fallback."""
+    """Orchestrate alignment check, change inference, and GeoJSON export with fallbacks."""
     tile = _resolve_tile_entry(request)
-    before_url, after_url = _ensure_mock_tile_previews(tile)
+    is_stac = tile.get("source") == "earth-search-stac"
+    if is_stac:
+        before_url = tile["before_image_url"]
+        after_url = tile["after_image_url"]
+    else:
+        before_url, after_url = _ensure_mock_tile_previews(tile)
+
     t1_path = PREVIEWS_DIR / f"{tile['tile_id']}_A.png"
     t2_path = PREVIEWS_DIR / f"{tile['tile_id']}_B.png"
 
@@ -360,23 +452,51 @@ def _run_comparison_pipeline(request: ComparisonRequest) -> ComparisonResponse:
     )
     comparison_id = tile["comparison_id"]
 
-    if callable(predict_fn):
+    if callable(predict_fn) and WEIGHTS_PATH.exists():
         try:
             prediction = predict_fn(t1_path, t2_path, WEIGHTS_PATH, threshold=request.threshold)
-            mask_geojson = geo_ops.mask_to_geojson(prediction, transform=None, crs="EPSG:4326")
-            mask_url = _ensure_mock_mask_png(tile, comparison_id)
+            mask_array = prediction["binary_mask"] if isinstance(prediction, dict) else prediction
+            pred_confidence = (
+                float(prediction["confidence"])
+                if isinstance(prediction, dict) and "confidence" in prediction
+                else float(tile.get("confidence", 0.0))
+            )
+            pixel_area = _estimate_pixel_area_sqm(tile["bbox"], size=mask_array.shape[0])
+            changed_area_sqm = round(float(np.sum(mask_array > 0)) * pixel_area, 2)
+            try:
+                mask_geojson = geo_ops.mask_to_geojson(mask_array, transform=None, crs="EPSG:4326")
+            except NotImplementedError:
+                mask_geojson = _mask_array_to_geojson(mask_array, tile["bbox"], pred_confidence, tile["tile_id"])
+            mask_url = _save_binary_mask_png(mask_array, comparison_id)
             return ComparisonResponse(
                 comparison_id=comparison_id,
                 registration_error_px=round(reg_error, 4),
-                changed_area_sqm=float(tile["changed_area_sqm"]),
-                confidence=float(tile["confidence"]),
+                changed_area_sqm=changed_area_sqm,
+                confidence=round(pred_confidence, 4),
                 before_image_url=before_url,
                 after_image_url=after_url,
                 mask_image_url=mask_url,
                 change_geojson=mask_geojson,
             )
-        except NotImplementedError:
+        except (NotImplementedError, FileNotFoundError):
             pass
+
+    if is_stac:
+        mask_array, pred_confidence = _fallback_rgb_change_mask(t1_path, t2_path, request.threshold)
+        pixel_area = _estimate_pixel_area_sqm(tile["bbox"], size=mask_array.shape[0])
+        changed_area_sqm = round(float(np.sum(mask_array > 0)) * pixel_area, 2)
+        mask_url = _save_binary_mask_png(mask_array, comparison_id)
+        mask_geojson = _mask_array_to_geojson(mask_array, tile["bbox"], pred_confidence, tile["tile_id"])
+        return ComparisonResponse(
+            comparison_id=comparison_id,
+            registration_error_px=round(reg_error, 4),
+            changed_area_sqm=changed_area_sqm,
+            confidence=pred_confidence,
+            before_image_url=before_url,
+            after_image_url=after_url,
+            mask_image_url=mask_url,
+            change_geojson=mask_geojson,
+        )
 
     mask_url = _ensure_mock_mask_png(tile, comparison_id)
     return ComparisonResponse(
@@ -412,7 +532,7 @@ app.mount("/static", StaticFiles(directory=str(DATA_DIR)), name="static")
 @app.get("/api/v1/health", response_model=HealthResponse)
 def health_check() -> HealthResponse:
     """Return service health, model availability flags, and indexed tile count."""
-    searchable_count = sum(1 for entry in _MOCK_CATALOG if entry["searchable"])
+    searchable_count = sum(1 for entry in _MOCK_CATALOG if entry["searchable"]) + len(_STAC_TILES)
     return HealthResponse(
         status="ok",
         models={
@@ -421,6 +541,31 @@ def health_check() -> HealthResponse:
         },
         indexed_tiles_count=searchable_count,
     )
+
+
+@app.post("/api/v1/tiles/fetch", response_model=TileFetchResponse)
+def fetch_stac_tile_endpoint(request: TileFetchRequest) -> TileFetchResponse:
+    """Fetch a real Sentinel-2 L2A Before/After tile pair from Earth Search STAC."""
+    try:
+        tile = stac_fetcher.fetch_sentinel2_pair(
+            bbox=request.bbox,
+            date_from=request.date_from,
+            date_to=request.date_to,
+            previews_dir=PREVIEWS_DIR,
+            max_cloud_cover=request.max_cloud_cover,
+            tile_id=request.tile_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to fetch Sentinel-2 tile from STAC API: {exc}",
+        ) from exc
+
+    _STAC_TILES[tile["tile_id"]] = tile
+    stac_fetcher.save_stac_manifest(STAC_MANIFEST_PATH, _STAC_TILES)
+    return TileFetchResponse(**tile)
 
 
 @app.post("/api/v1/search", response_model=SearchResponse)
