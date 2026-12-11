@@ -272,6 +272,21 @@ export function App() {
     })
   }
 
+  const handlePickMapTile = (bbox: BoundingBox) => {
+    const next: SearchFilters = {
+      ...filters,
+      query: '',
+      aoiEnabled: true,
+      aoiBbox: bbox,
+    }
+    setFilters(next)
+    void executeSearch(next).then((result) => {
+      if (result.length > 0) {
+        selectTopPairFromResults(result, confidenceThreshold)
+      }
+    })
+  }
+
   const handleRequestFitBounds = () => {
     setFocusBoundsOverride(null)
     setFitRequestToken((n) => n + 1)
@@ -451,6 +466,7 @@ export function App() {
                 onSelectRegion={handleSelectRegion}
                 onMapBoundsChange={handleMapBoundsChange}
                 onRequestFitBounds={handleRequestFitBounds}
+                onPickMapTile={handlePickMapTile}
               />
             </div>
           )}
@@ -484,6 +500,7 @@ export function App() {
                   onSelectRegion={handleSelectRegion}
                   onMapBoundsChange={handleMapBoundsChange}
                   onRequestFitBounds={handleRequestFitBounds}
+                  onPickMapTile={handlePickMapTile}
                 />
               </div>
               <div className="min-h-[260px] min-w-0">

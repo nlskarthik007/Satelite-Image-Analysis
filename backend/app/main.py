@@ -433,8 +433,10 @@ def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
 
     # 1. Explicit AOI bounding box -> fetch multi-date Sentinel-2 scenes for that exact box & dates.
     if request.bbox is not None:
+        mid_lon = (request.bbox[0] + request.bbox[2]) / 2.0
+        mid_lat = (request.bbox[1] + request.bbox[3]) / 2.0
         loc_key = (
-            f"aoi_{request.bbox[0]:.2f}_{request.bbox[1]:.2f}"
+            f"aoi_{mid_lon:.3f}_{mid_lat:.3f}"
             .replace("-", "m")
             .replace(".", "p")
         )
@@ -444,7 +446,7 @@ def _search_real_catalog(request: SearchRequest) -> list[SearchResult]:
                 date_from=date_from,
                 date_to=date_to,
                 location_key=loc_key,
-                location_name="Selected AOI",
+                location_name=f"Tile ({mid_lat:.2f}°, {mid_lon:.2f}°)",
                 max_scenes=4,
             )
             if dynamic_scenes:

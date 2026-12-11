@@ -12,6 +12,7 @@ import {
 import type { Layer, PathOptions } from 'leaflet'
 import {
   AlertTriangle,
+  Crosshair,
   Eye,
   EyeOff,
   Globe,
@@ -51,16 +52,23 @@ interface MapViewportProps {
   onSelectRegion: (regionId: string) => void
   onMapBoundsChange: (bbox: BoundingBox) => void
   onRequestFitBounds: () => void
+  onPickMapTile: (bbox: BoundingBox) => void
 }
+
+const PICK_TILE_HALF_SPAN_DEG = 0.012
 
 function MapBoundsSynchronizer({
   targetBounds,
   fitRequestToken,
+  pickTileMode,
   onMapBoundsChange,
+  onPickMapTile,
 }: {
   targetBounds: LeafletBoundsTuple | null
   fitRequestToken: number
+  pickTileMode: boolean
   onMapBoundsChange: (bbox: BoundingBox) => void
+  onPickMapTile: (bbox: BoundingBox) => void
 }) {
   const map = useMap()
 
@@ -73,6 +81,17 @@ function MapBoundsSynchronizer({
         Number(b.getEast().toFixed(4)),
         Number(b.getNorth().toFixed(4)),
       ])
+    },
+    click(e) {
+      if (!pickTileMode) return
+      const { lat, lng } = e.latlng
+      const bbox: BoundingBox = [
+        Number((lng - PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
+        Number((lat - PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
+        Number((lng + PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
+        Number((lat + PICK_TILE_HALF_SPAN_DEG).toFixed(4)),
+      ]
+      onPickMapTile(bbox)
     },
   })
 
@@ -118,10 +137,21 @@ export function MapViewport({
   onSelectRegion,
   onMapBoundsChange,
   onRequestFitBounds,
+  onPickMapTile,
 }: MapViewportProps) {
   const [basemapMode, setBasemapMode] = useState<BasemapMode>('satellite')
   const [analyzedLayer, setAnalyzedLayer] = useState<AnalyzedImageLayerMode>('after')
   const [sceneOverlayOpacity, setSceneOverlayOpacity] = useState<number>(0.9)
+  const [pickTileMode, setPickTileMode] = useState<boolean>(false)
+
+  useEffect(() => {
+    if (!pickTileMode) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPickTileMode(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [pickTileMode])
 
   const activeImageBounds = useMemo<LeafletBoundsTuple | null>(() => {
     const bbox = comparison?.bounds ?? selectedScene?.bbox ?? t2Scene?.bbox ?? t1Scene?.bbox ?? null
@@ -323,6 +353,20 @@ export function MapViewport({
 
           <button
             type="button"
+            onClick={() => setPickTileMode((prev) => !prev)}
+            title="Click anywhere on the world map to fetch a 2.5 km × 2.5 km Sentinel-2 tile"
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              pickTileMode
+                ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/70'
+                : 'bg-slate-800/90 text-slate-200 hover:bg-slate-700 hover:text-cyan-300'
+            }`}
+          >
+            <Crosshair className="h-3.5 w-3.5" />
+            {pickTileMode ? 'Click Map…' : 'Pick Tile'}
+          </button>
+
+          <button
+            type="button"
             disabled={!activeImageBounds}
             onClick={onRequestFitBounds}
             title="Center and zoom map to the active scene bounds"
@@ -343,17 +387,27 @@ export function MapViewport({
       )}
 
       {/* Leaflet Canvas */}
-      <div className="relative min-h-0 flex-1">
+      <div className={`relative min-h-0 flex-1 ${pickTileMode ? 'cursor-crosshair' : ''}`}>
+        {pickTileMode && (
+          <div className="pointer-events-none absolute top-3 left-1/2 z-[450] -translate-x-1/2 rounded-full bg-slate-950/90 px-3.5 py-1.5 text-xs font-medium text-cyan-200 ring-1 ring-cyan-400/60 shadow-lg">
+            Click anywhere on the map to fetch &amp; analyze a 2.5 km × 2.5 km Sentinel-2 tile (Esc to cancel)
+          </div>
+        )}
         <MapContainer
           center={[12.94, 77.7]}
           zoom={12}
-          className="h-full w-full bg-slate-950"
+          className={`h-full w-full bg-slate-950 ${pickTileMode ? 'cursor-crosshair' : ''}`}
           zoomControl={true}
         >
           <MapBoundsSynchronizer
             targetBounds={fitBoundsTarget}
             fitRequestToken={fitRequestToken}
+            pickTileMode={pickTileMode}
             onMapBoundsChange={onMapBoundsChange}
+            onPickMapTile={(bbox) => {
+              setPickTileMode(false)
+              onPickMapTile(bbox)
+            }}
           />
 
           {/* Background Basemap */}
