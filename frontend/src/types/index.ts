@@ -79,16 +79,15 @@ export interface BackendHealthResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Frontend Domain Types (Mock-Ready & Adapter-Isolated)
+// Frontend Domain Types (Adapter-Isolated)
 // ---------------------------------------------------------------------------
 
 /**
  * Normalized satellite scene item used across SearchPanel, MapViewport, and SwipeCompare.
- * Fields beyond tile_id/score/bbox are temporarily mocked until backend metadata is finalized.
  */
 export interface SatelliteScene {
   id: string
-  /** Pair/location group key used in mock mode to link multi-temporal scenes over the same footprint. */
+  /** Pair/location group key used to link multi-temporal scenes over the same footprint. */
   locationKey: string
   locationName: string
   sensor: string

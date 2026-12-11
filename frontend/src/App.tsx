@@ -120,6 +120,32 @@ export function App() {
     [],
   )
 
+  const selectTopPairFromResults = useCallback(
+    (resultList: SatelliteScene[], threshold: number) => {
+      if (resultList.length === 0) return
+      const counts = new Map<string, SatelliteScene[]>()
+      for (const s of resultList) {
+        const list = counts.get(s.locationKey) ?? []
+        list.push(s)
+        counts.set(s.locationKey, list)
+      }
+      const pairedGroup = Array.from(counts.values()).find((group) => group.length >= 2)
+      if (!pairedGroup) return
+      const sorted = [...pairedGroup].sort((a, b) =>
+        a.acquisitionDate.localeCompare(b.acquisitionDate),
+      )
+      const before = sorted[0]
+      const after = sorted[sorted.length - 1]
+      setSelectedScene(after)
+      setT1Scene(before)
+      setT2Scene(after)
+      if (before.id !== after.id) {
+        void executeComparison(before, after, threshold)
+      }
+    },
+    [executeComparison],
+  )
+
   useEffect(() => {
     let active = true
     const initLiveWorkbench = async () => {
@@ -133,40 +159,30 @@ export function App() {
 
       const initialScenes = await executeSearch(INITIAL_FILTERS)
       if (!active || initialScenes.length === 0) return
-
-      const counts = new Map<string, SatelliteScene[]>()
-      for (const s of initialScenes) {
-        const list = counts.get(s.locationKey) ?? []
-        list.push(s)
-        counts.set(s.locationKey, list)
-      }
-      const pairedGroup = Array.from(counts.values()).find((group) => group.length >= 2)
-      const before = pairedGroup ? pairedGroup[0] : initialScenes[0]
-      const after = pairedGroup
-        ? pairedGroup[pairedGroup.length - 1]
-        : initialScenes[1] ?? initialScenes[0]
-
-      setSelectedScene(after)
-      setT1Scene(before)
-      setT2Scene(after)
-      if (before && after && before.id !== after.id) {
-        void executeComparison(before, after, 0.5)
-      }
+      selectTopPairFromResults(initialScenes, 0.5)
     }
 
     void initLiveWorkbench()
     return () => {
       active = false
     }
-  }, [executeComparison, executeSearch])
+  }, [executeSearch, selectTopPairFromResults])
 
   const handleSearch = (overrideFilters?: SearchFilters) => {
-    void executeSearch(overrideFilters ?? filters)
+    void executeSearch(overrideFilters ?? filters).then((result) => {
+      if (result.length > 0) {
+        selectTopPairFromResults(result, confidenceThreshold)
+      }
+    })
   }
 
   const handleResetFilters = () => {
     setFilters(INITIAL_FILTERS)
-    void executeSearch(INITIAL_FILTERS)
+    void executeSearch(INITIAL_FILTERS).then((result) => {
+      if (result.length > 0) {
+        selectTopPairFromResults(result, confidenceThreshold)
+      }
+    })
   }
 
   const handleSelectScene = (scene: SatelliteScene) => {
@@ -249,7 +265,11 @@ export function App() {
       aoiBbox: currentMapBboxRef.current,
     }
     setFilters(next)
-    void executeSearch(next)
+    void executeSearch(next).then((result) => {
+      if (result.length > 0) {
+        selectTopPairFromResults(result, confidenceThreshold)
+      }
+    })
   }
 
   const handleRequestFitBounds = () => {

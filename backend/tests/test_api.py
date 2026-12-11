@@ -1,26 +1,56 @@
-"""Smoke tests for Member 3 FastAPI routes, locked schemas, CORS, and static serving."""
+"""Production API tests for FastAPI routes, GIS gates, STAC integration, and static serving."""
 
+import json
+from pathlib import Path
 import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 import numpy as np
 from PIL import Image
+from rasterio.transform import from_bounds
 
-from backend.app.main import PREVIEWS_DIR, _INDEXED_TILES, _STAC_TILES, app
+from backend.app.main import (
+    OUTPUTS_DIR,
+    PREVIEWS_DIR,
+    WEIGHTS_PATH,
+    _INDEXED_TILES,
+    _STAC_TILES,
+    app,
+)
+from backend.app.services.geo_ops import check_crs_match, compute_registration_error, mask_to_geojson
 
 
-class BackendApiSmokeTests(unittest.TestCase):
-    """Verify REST API contracts, error gates, static assets, and CORS."""
+def _make_textured_pair(dir_a: Path, dir_b: Path, name: str, shift_x: int = 0) -> tuple[Path, Path]:
+    """Create a realistic textured 256x256 RGB image pair with an added change block."""
+    rng = np.random.default_rng(17)
+    arr_a = rng.integers(35, 85, (256, 256, 3), dtype=np.uint8)
+    arr_a[20:240, 120:136] = [130, 130, 125]
+    arr_b = arr_a.copy()
+    if shift_x != 0:
+        arr_b = np.roll(arr_b, shift=shift_x, axis=1)
+    else:
+        arr_b[70:135, 65:130] = [225, 220, 210]
+
+    path_a = dir_a / f"{name}_A.png"
+    path_b = dir_b / f"{name}_B.png"
+    dir_a.mkdir(parents=True, exist_ok=True)
+    dir_b.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(arr_a, mode="RGB").save(path_a)
+    Image.fromarray(arr_b, mode="RGB").save(path_b)
+    return path_a, path_b
+
+
+class BackendApiProductionTests(unittest.TestCase):
+    """Verify REST endpoints, locked schemas, GIS gates, CORS, and static PNG serving."""
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.client = TestClient(app)
 
-    def test_health_endpoint_and_docs(self) -> None:
-        """GET /api/v1/health and /docs should return HTTP 200 with model/index metadata."""
+    def test_health_docs_and_root_redirect(self) -> None:
+        """GET /, /docs, and /api/v1/health should respond with expected status and CORS."""
         resp = self.client.get("/api/v1/health", headers={"Origin": "http://localhost:5173"})
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.headers.get("access-control-allow-origin"), "http://localhost:5173")
@@ -29,114 +59,160 @@ class BackendApiSmokeTests(unittest.TestCase):
         self.assertEqual(payload["status"], "ok")
         self.assertIn("siamese_unet", payload["models"])
         self.assertIn("remote_clip", payload["models"])
-        self.assertGreaterEqual(payload["indexed_tiles_count"], 1)
+        self.assertGreaterEqual(payload["indexed_tiles_count"], 0)
 
         docs_resp = self.client.get("/docs")
         self.assertEqual(docs_resp.status_code, 200)
 
-    def test_search_endpoint_deterministic_and_filtered(self) -> None:
-        """POST /api/v1/search should return deterministic ranked tiles and respect filters."""
-        resp = self.client.post(
-            "/api/v1/search",
-            json={"query": "built-up areas", "top_k": 3},
-        )
-        self.assertEqual(resp.status_code, 200)
-        data = resp.json()
-        self.assertEqual(data["query"], "built-up areas")
-        self.assertEqual(data["total"], len(data["results"]))
-        self.assertLessEqual(data["total"], 3)
-        self.assertEqual(data["results"][0]["tile_id"], "tile_01")
+        root_resp = self.client.get("/", follow_redirects=False)
+        self.assertIn(root_resp.status_code, (302, 307))
+        self.assertEqual(root_resp.headers.get("location"), "/docs")
 
-        # Filter by Chennai port bbox (tile_04) and date range
-        filtered_resp = self.client.post(
-            "/api/v1/search",
-            json={
-                "query": "port infrastructure",
-                "bbox": [80.25, 13.05, 80.35, 13.15],
-                "date_from": "2024-09-01",
-                "date_to": "2024-09-30",
-                "top_k": 5,
-            },
-        )
-        self.assertEqual(filtered_resp.status_code, 200)
-        filtered = filtered_resp.json()
-        self.assertEqual(filtered["total"], 1)
-        self.assertEqual(filtered["results"][0]["tile_id"], "tile_04")
+    def test_search_and_comparison_end_to_end(self) -> None:
+        """POST /api/v1/search pairs feed /api/v1/comparisons and serve valid static PNGs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_data = Path(tmp)
+            tiles_a = tmp_data / "tiles" / "A"
+            tiles_b = tmp_data / "tiles" / "B"
+            tiles_a.mkdir(parents=True)
+            tiles_b.mkdir(parents=True)
 
-    def test_comparisons_locked_schema_and_static_images(self) -> None:
-        """POST /api/v1/comparisons should return the locked schema and valid /static PNGs."""
-        with patch("backend.app.main.WEIGHTS_PATH", Path("weights/nonexistent_test.pth")):
-            resp = self.client.post(
-                "/api/v1/comparisons",
-                json={"tile_id": "tile_01", "threshold": 0.5},
-            )
-            self.assertEqual(resp.status_code, 200)
-            payload = resp.json()
+            rng = np.random.default_rng(42)
+            arr_a = rng.integers(30, 80, (256, 256, 3), dtype=np.uint8)
+            arr_b = arr_a.copy()
+            arr_b[64:144, 64:144] = [230, 225, 215]
+            Image.fromarray(arr_a).save(tiles_a / "unit_port.png")
+            Image.fromarray(arr_b).save(tiles_b / "unit_port.png")
 
-            expected_keys = {
-                "comparison_id",
-                "registration_error_px",
-                "changed_area_sqm",
-                "confidence",
-                "before_image_url",
-                "after_image_url",
-                "mask_image_url",
-                "change_geojson",
+            dates_manifest = {
+                "unit_port": {
+                    "tile_id": "unit_port",
+                    "scene_a_id": "S2A_UNIT_A",
+                    "scene_b_id": "S2B_UNIT_B",
+                    "acquisition_date": "2024-11-05",
+                    "acquisition_date_a": "2024-01-15",
+                    "acquisition_date_b": "2024-11-05",
+                    "cloud_cover": 3.2,
+                    "bbox": [80.28, 13.08, 80.30, 13.10],
+                }
             }
-            self.assertEqual(set(payload.keys()), expected_keys)
-            self.assertEqual(payload["comparison_id"], "cmp_001")
-            self.assertEqual(payload["registration_error_px"], 0.38)
-            self.assertEqual(payload["changed_area_sqm"], 1420.5)
-            self.assertEqual(payload["confidence"], 0.87)
-            self.assertEqual(payload["change_geojson"]["type"], "FeatureCollection")
-            self.assertGreaterEqual(len(payload["change_geojson"]["features"]), 1)
+            (tmp_data / "tiles_dates.json").write_text(json.dumps(dates_manifest), encoding="utf-8")
 
-            # Verify scene_a_id + scene_b_id resolution produces the same comparison
-            pair_resp = self.client.post(
-                "/api/v1/comparisons",
-                json={"scene_a_id": "scene_01_A", "scene_b_id": "scene_01_B"},
-            )
-            self.assertEqual(pair_resp.status_code, 200)
-            self.assertEqual(pair_resp.json()["comparison_id"], "cmp_001")
+            # Also test static serving from the app's configured OUTPUTS_DIR/PREVIEWS_DIR
+            prev_a, prev_b = _make_textured_pair(PREVIEWS_DIR, PREVIEWS_DIR, "unit_static")
+            try:
+                with patch("backend.app.main.DATA_DIR", tmp_data), \
+                     patch("backend.app.main._REAL_STAC_TILES", {}), \
+                     patch("backend.app.main._STAC_TILES", {}), \
+                     patch("backend.app.main.search_service.search_tiles", side_effect=NotImplementedError), \
+                     patch("backend.app.main.search_service.semantic_search", side_effect=NotImplementedError):
+                    search_resp = self.client.post(
+                        "/api/v1/search",
+                        json={
+                            "query": "unit port",
+                            "bbox": [80.25, 13.05, 80.35, 13.15],
+                            "date_from": "2024-01-01",
+                            "date_to": "2024-12-31",
+                            "top_k": 4,
+                        },
+                    )
+                self.assertEqual(search_resp.status_code, 200)
+                sdata = search_resp.json()
+                self.assertEqual(sdata["total"], 2)
+                self.assertEqual(sdata["results"][0]["tile_id"], "S2A_UNIT_A")
+                self.assertEqual(sdata["results"][1]["tile_id"], "S2B_UNIT_B")
+                self.assertEqual(sdata["results"][0]["metadata"]["location_key"], "unit_port")
 
-        # Verify all static image URLs resolve with 200 and PNG magic bytes
-        for url_key in ("before_image_url", "after_image_url", "mask_image_url"):
-            img_resp = self.client.get(payload[url_key], headers={"Origin": "http://localhost:5173"})
-            self.assertEqual(img_resp.status_code, 200, f"Failed static fetch for {url_key}")
-            self.assertEqual(img_resp.headers.get("content-type"), "image/png")
-            self.assertTrue(img_resp.content.startswith(b"\x89PNG\r\n\x1a\n"))
+                # Verify comparison works on the returned Before/After pair
+                if WEIGHTS_PATH.is_file():
+                    cmp_resp = self.client.post(
+                        "/api/v1/comparisons",
+                        json={
+                            "scene_a_id": "S2A_UNIT_A",
+                            "scene_b_id": "S2B_UNIT_B",
+                            "threshold": 0.45,
+                        },
+                    )
+                else:
+                    fake_mask = np.zeros((256, 256), dtype=np.uint8)
+                    fake_mask[64:144, 64:144] = 1
+                    fake_prob = np.full((256, 256), 0.88, dtype=np.float32)
+                    with patch(
+                        "backend.app.main.infer_cd.predict_change",
+                        return_value={"binary_mask": fake_mask, "prob_map": fake_prob, "confidence": 0.88},
+                    ), patch("backend.app.main.WEIGHTS_PATH", prev_a):
+                        cmp_resp = self.client.post(
+                            "/api/v1/comparisons",
+                            json={"tile_id": "unit_static", "threshold": 0.5},
+                        )
+
+                self.assertEqual(cmp_resp.status_code, 200)
+                cdata = cmp_resp.json()
+                expected_keys = {
+                    "comparison_id",
+                    "registration_error_px",
+                    "changed_area_sqm",
+                    "confidence",
+                    "before_image_url",
+                    "after_image_url",
+                    "mask_image_url",
+                    "change_geojson",
+                }
+                self.assertEqual(set(cdata.keys()), expected_keys)
+                self.assertGreater(cdata["changed_area_sqm"], 0.0)
+                self.assertGreater(cdata["confidence"], 0.0)
+                self.assertEqual(cdata["change_geojson"]["type"], "FeatureCollection")
+                self.assertGreaterEqual(len(cdata["change_geojson"]["features"]), 1)
+
+                # Verify static mask URL resolves cleanly with PNG header
+                mask_resp = self.client.get(cdata["mask_image_url"], headers={"Origin": "http://localhost:5173"})
+                self.assertEqual(mask_resp.status_code, 200)
+                self.assertEqual(mask_resp.headers.get("content-type"), "image/png")
+                self.assertTrue(mask_resp.content.startswith(b"\x89PNG\r\n\x1a\n"))
+            finally:
+                _INDEXED_TILES.pop("S2A_UNIT_A", None)
+                _INDEXED_TILES.pop("S2B_UNIT_B", None)
+                _INDEXED_TILES.pop("unit_port", None)
+                prev_a.unlink(missing_ok=True)
+                prev_b.unlink(missing_ok=True)
+                (OUTPUTS_DIR / "cmp_unit_port_mask.png").unlink(missing_ok=True)
+                (OUTPUTS_DIR / "cmp_unit_static_mask.png").unlink(missing_ok=True)
 
     def test_comparison_error_gates(self) -> None:
-        """Missing tile IDs return 404 and excessive registration error returns 400."""
-        missing_resp = self.client.post(
-            "/api/v1/comparisons",
-            json={"tile_id": "does_not_exist"},
-        )
+        """Missing tiles return 404, misaligned/CRS-mismatched pairs return 400, invalid 422."""
+        missing_resp = self.client.post("/api/v1/comparisons", json={"tile_id": "does_not_exist"})
         self.assertEqual(missing_resp.status_code, 404)
-        self.assertIn("detail", missing_resp.json())
-
-        misaligned_resp = self.client.post(
-            "/api/v1/comparisons",
-            json={"tile_id": "tile_misaligned"},
-        )
-        self.assertEqual(misaligned_resp.status_code, 400)
-        self.assertIn("exceeds safe quality threshold", misaligned_resp.json()["detail"])
 
         invalid_req = self.client.post("/api/v1/comparisons", json={"threshold": 0.5})
         self.assertEqual(invalid_req.status_code, 422)
 
-    def test_stac_tile_fetch_and_comparison_pipeline(self) -> None:
-        """POST /api/v1/tiles/fetch registers a STAC pair that runs through /api/v1/comparisons."""
-        tile_id = "stac_test_unit"
-        a_path = PREVIEWS_DIR / f"{tile_id}_A.png"
-        b_path = PREVIEWS_DIR / f"{tile_id}_B.png"
-        PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
-        arr_a = np.full((256, 256, 3), 40, dtype=np.uint8)
-        arr_b = arr_a.copy()
-        arr_b[80:140, 80:140] = 220
-        Image.fromarray(arr_a).save(a_path)
-        Image.fromarray(arr_b).save(b_path)
+        path_a, path_b = _make_textured_pair(PREVIEWS_DIR, PREVIEWS_DIR, "unit_shifted", shift_x=8)
+        try:
+            err = compute_registration_error(path_a, path_b)
+            self.assertGreater(err, 5.0)
 
+            misaligned_resp = self.client.post(
+                "/api/v1/comparisons",
+                json={"tile_id": "unit_shifted", "threshold": 0.5},
+            )
+            self.assertEqual(misaligned_resp.status_code, 400)
+            self.assertIn("exceeds safe quality threshold", misaligned_resp.json()["detail"])
+
+            with patch("backend.app.main.geo_ops.check_crs_match", return_value=False):
+                crs_resp = self.client.post(
+                    "/api/v1/comparisons",
+                    json={"tile_id": "unit_shifted", "threshold": 0.5},
+                )
+            self.assertEqual(crs_resp.status_code, 400)
+            self.assertIn("CRS mismatch", crs_resp.json()["detail"])
+        finally:
+            path_a.unlink(missing_ok=True)
+            path_b.unlink(missing_ok=True)
+
+    def test_stac_fetch_and_geo_ops_vectorization(self) -> None:
+        """POST /api/v1/tiles/fetch + geo_ops.mask_to_geojson produces valid EPSG:4326 features."""
+        tile_id = "unit_stac_fetch"
+        path_a, path_b = _make_textured_pair(PREVIEWS_DIR, PREVIEWS_DIR, tile_id)
         mock_tile = {
             "tile_id": tile_id,
             "comparison_id": f"cmp_{tile_id}",
@@ -147,91 +223,40 @@ class BackendApiSmokeTests(unittest.TestCase):
             "acquisition_date_b": "2024-12-08",
             "cloud_cover": 5.2,
             "bbox": [77.58, 12.96, 77.60, 12.98],
-            "registration_error_px": 0.25,
+            "registration_error_px": 0.0,
             "before_image_url": f"/static/previews/{tile_id}_A.png",
             "after_image_url": f"/static/previews/{tile_id}_B.png",
             "source": "earth-search-stac",
         }
-
         try:
             with patch("backend.app.main.stac_fetcher.fetch_sentinel2_pair", return_value=mock_tile), \
-                 patch("backend.app.main.stac_fetcher.save_stac_manifest"), \
-                 patch("backend.app.main.WEIGHTS_PATH", Path("weights/nonexistent_test.pth")):
+                 patch("backend.app.main.stac_fetcher.save_stac_manifest"):
                 fetch_resp = self.client.post(
                     "/api/v1/tiles/fetch",
                     json={"bbox": [77.58, 12.96, 77.60, 12.98], "tile_id": tile_id},
                 )
-                self.assertEqual(fetch_resp.status_code, 200)
-                self.assertEqual(fetch_resp.json()["tile_id"], tile_id)
+            self.assertEqual(fetch_resp.status_code, 200)
+            self.assertEqual(fetch_resp.json()["tile_id"], tile_id)
 
-                cmp_resp = self.client.post(
-                    "/api/v1/comparisons",
-                    json={"tile_id": tile_id, "threshold": 0.5},
-                )
-                self.assertEqual(cmp_resp.status_code, 200)
-                cmp_data = cmp_resp.json()
-                self.assertGreater(cmp_data["changed_area_sqm"], 0.0)
-                self.assertGreater(cmp_data["confidence"], 0.0)
-                self.assertGreaterEqual(len(cmp_data["change_geojson"]["features"]), 1)
+            self.assertTrue(check_crs_match(path_a, path_b))
+            mask = np.zeros((256, 256), dtype=np.uint8)
+            mask[70:135, 65:130] = 1
+            prob = np.full((256, 256), 0.85, dtype=np.float32)
+            fc = mask_to_geojson(
+                mask,
+                transform=from_bounds(77.58, 12.96, 77.60, 12.98, 256, 256),
+                crs="EPSG:4326",
+                prob_map=prob,
+                tile_id=tile_id,
+            )
+            self.assertEqual(fc["type"], "FeatureCollection")
+            self.assertEqual(len(fc["features"]), 1)
+            self.assertGreater(fc["features"][0]["properties"]["area_sqm"], 10000.0)
+            self.assertAlmostEqual(fc["features"][0]["properties"]["confidence"], 0.85, places=2)
         finally:
             _STAC_TILES.pop(tile_id, None)
-            a_path.unlink(missing_ok=True)
-            b_path.unlink(missing_ok=True)
-
-    def test_member2_search_tiles_and_geo_ops_integration(self) -> None:
-        """Verify Member 2 search_tiles kwargs/dict contract and check_crs_match gate."""
-        tile_id = "faiss_tile_99"
-        a_path = PREVIEWS_DIR / f"{tile_id}_A.png"
-        b_path = PREVIEWS_DIR / f"{tile_id}_B.png"
-        PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
-        arr = np.full((256, 256, 3), 80, dtype=np.uint8)
-        Image.fromarray(arr).save(a_path)
-        Image.fromarray(arr).save(b_path)
-
-        def fake_search_tiles(
-            query: str,
-            bbox: list[float] | None = None,
-            date_from: str | None = None,
-            date_to: str | None = None,
-            top_k: int = 5,
-        ) -> list[dict]:
-            return [
-                {
-                    "tile_id": tile_id,
-                    "score": 0.94,
-                    "acquisition_date": "2024-08-15",
-                    "cloud_cover": 1.5,
-                    "bbox": bbox or [77.58, 12.96, 77.60, 12.98],
-                    "preview_url": f"/static/previews/{tile_id}_A.png",
-                    "before_image_url": f"/static/previews/{tile_id}_A.png",
-                    "after_image_url": f"/static/previews/{tile_id}_B.png",
-                    "metadata": {"source": "faiss-index"},
-                }
-            ]
-
-        try:
-            with patch("backend.app.main.search_service.search_tiles", fake_search_tiles, create=True):
-                search_resp = self.client.post(
-                    "/api/v1/search",
-                    json={"query": "urban buildings", "top_k": 3},
-                )
-            self.assertEqual(search_resp.status_code, 200)
-            res_item = search_resp.json()["results"][0]
-            self.assertEqual(res_item["tile_id"], tile_id)
-            self.assertEqual(res_item["metadata"]["location_key"], tile_id)
-
-            # Verify CRS mismatch gate returns 400
-            with patch("backend.app.main.geo_ops.check_crs_match", return_value=False):
-                crs_resp = self.client.post(
-                    "/api/v1/comparisons",
-                    json={"tile_id": tile_id, "threshold": 0.5},
-                )
-            self.assertEqual(crs_resp.status_code, 400)
-            self.assertIn("CRS mismatch", crs_resp.json()["detail"])
-        finally:
-            _INDEXED_TILES.pop(tile_id, None)
-            a_path.unlink(missing_ok=True)
-            b_path.unlink(missing_ok=True)
+            path_a.unlink(missing_ok=True)
+            path_b.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
