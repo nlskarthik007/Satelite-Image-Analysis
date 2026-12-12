@@ -54,11 +54,6 @@ class BackendApiProductionTests(unittest.TestCase):
 
     def test_health_docs_and_root_redirect(self) -> None:
         """GET /, /docs, and /api/v1/health should respond with expected status and CORS."""
-        from backend.app.main import DATA_DIR as MAIN_DATA_DIR
-        from backend.app.services import search_service
-
-        self.assertEqual(search_service.DATA_DIR.resolve(), MAIN_DATA_DIR.resolve())
-
         resp = self.client.get("/api/v1/health", headers={"Origin": "http://localhost:5173"})
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.headers.get("access-control-allow-origin"), "http://localhost:5173")
@@ -66,7 +61,7 @@ class BackendApiProductionTests(unittest.TestCase):
         payload = resp.json()
         self.assertEqual(payload["status"], "ok")
         self.assertIn("siamese_unet", payload["models"])
-        self.assertIn("remote_clip", payload["models"])
+        self.assertIn("second_siamese_unet", payload["models"])
         self.assertGreaterEqual(payload["indexed_tiles_count"], 0)
 
         docs_resp = self.client.get("/docs")
@@ -112,9 +107,7 @@ class BackendApiProductionTests(unittest.TestCase):
                 with patch("backend.app.main.DATA_DIR", tmp_data), \
                      patch("backend.app.main._REAL_STAC_TILES", {}), \
                      patch("backend.app.main._STAC_TILES", {}), \
-                     patch("backend.app.main._fetch_dynamic_scenes_for_request", return_value=[]), \
-                     patch("backend.app.main.search_service.search_tiles", side_effect=NotImplementedError), \
-                     patch("backend.app.main.search_service.semantic_search", side_effect=NotImplementedError):
+                     patch("backend.app.main._fetch_dynamic_scenes_for_request", return_value=[]):
                     search_resp = self.client.post(
                         "/api/v1/search",
                         json={

@@ -104,7 +104,7 @@ export function SearchPanel({
   onRunComparison,
   onCaptureMapAoi,
 }: SearchPanelProps) {
-  const [filtersOpen, setFiltersOpen] = useState<boolean>(true)
+  const [filtersOpen, setFiltersOpen] = useState<boolean>(false)
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -170,22 +170,19 @@ export function SearchPanel({
   const sameSceneSelected = Boolean(t1Scene && t2Scene && t1Scene.id === t2Scene.id)
 
   return (
-    <aside className="flex w-full shrink-0 flex-col border-b border-slate-800/70 bg-slate-900/50 lg:h-full lg:w-[340px] lg:border-r lg:border-b-0">
+    <aside className="flex max-h-[44vh] w-full shrink-0 flex-col overflow-x-hidden border-b border-slate-800/70 bg-slate-900/50 lg:h-full lg:max-h-none lg:w-[295px] lg:border-r lg:border-b-0 xl:w-[325px]">
       {/* 1. Prominent Natural-Language Search */}
-      <div className="space-y-3 border-b border-slate-800/70 p-4">
+      <div className="max-h-[56%] shrink-0 space-y-2.5 overflow-y-auto border-b border-slate-800/70 p-3">
         <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-100">Find Imagery</h2>
-            <p className="text-xs text-slate-400">
-              Search scenes by land cover, location, or feature
-            </p>
+          <div className="min-w-0">
+            <h2 className="text-xs font-semibold tracking-wide text-slate-100 uppercase">Find Imagery</h2>
           </div>
           {hasAnySearchOrFilter && (
             <button
               type="button"
               onClick={onResetFilters}
               title="Clear search query and all active filters"
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
             >
               <RotateCcw className="h-3 w-3" />
               Clear
@@ -239,20 +236,24 @@ export function SearchPanel({
           })}
         </div>
 
-        {/* Collapsible Filters Section (Date & Area of Interest) */}
+        {/* Collapsible Filters Section (Date, Cloud, Tile Span & Area of Interest) */}
         <div className="rounded-lg bg-slate-950/60 ring-1 ring-slate-800/80">
           <button
             type="button"
             onClick={() => setFiltersOpen((prev) => !prev)}
             aria-expanded={filtersOpen}
-            className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium text-slate-300 transition-colors hover:text-slate-100"
+            className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs font-medium text-slate-300 transition-colors hover:text-slate-100"
           >
-            <span className="inline-flex items-center gap-2">
-              <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-slate-400" />
               <span>Filters</span>
-              {activeFilterCount > 0 && (
+              {activeFilterCount > 0 ? (
                 <span className="rounded-full bg-cyan-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
                   {activeFilterCount} active
+                </span>
+              ) : (
+                <span className="truncate text-[10px] font-normal text-slate-500">
+                  {filters.tileSpanKm.toFixed(1)}km • ≤{filters.maxCloudCover}% cloud
                 </span>
               )}
             </span>
@@ -467,7 +468,7 @@ export function SearchPanel({
       </div>
 
       {/* 2. Before & After Comparison Selection */}
-      <div className="space-y-2.5 border-b border-slate-800/70 bg-slate-950/35 px-4 py-3">
+      <div className="shrink-0 space-y-2 border-b border-slate-800/70 bg-slate-950/35 px-3 py-2.5">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-slate-200">Dates to Compare</span>
           <button
@@ -531,7 +532,7 @@ export function SearchPanel({
       </div>
 
       {/* 3. Search Results */}
-      <div className="flex items-center justify-between px-4 pt-3 pb-1.5 text-xs text-slate-400">
+      <div className="flex shrink-0 items-center justify-between px-3 pt-2 pb-1 text-xs text-slate-400">
         <span className="font-medium text-slate-300">
           {loading
             ? 'Searching imagery...'
@@ -539,7 +540,7 @@ export function SearchPanel({
         </span>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-4 pt-1 pb-4">
+      <div className="min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto px-3 pt-1 pb-3">
         {error && (
           <div className="rounded-lg bg-rose-500/10 p-3 text-xs text-rose-200 ring-1 ring-rose-500/30">
             <div className="flex items-start gap-2">

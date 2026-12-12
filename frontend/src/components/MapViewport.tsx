@@ -138,6 +138,13 @@ function MapBoundsSynchronizer({
 
   useEffect(() => {
     onMapZoomChange(map.getZoom())
+    const container = map.getContainer()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      map.invalidateSize({ animate: false })
+    })
+    observer.observe(container)
+    return () => observer.disconnect()
   }, [map, onMapZoomChange])
 
   useEffect(() => {
@@ -335,9 +342,9 @@ export function MapViewport({
   const geoJsonLayerKey = `${comparison?.id ?? 'none'}-${confidenceThreshold.toFixed(2)}-${selectedRegionId ?? 'none'}-${geoJsonOpacity.toFixed(2)}-${pickTileMode ? 'pick' : 'view'}`
 
   return (
-    <div className="relative flex h-full w-full flex-col bg-slate-950">
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-slate-950">
       {/* Compact Grouped Map Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-slate-900/75 px-3.5 py-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/75 px-3 py-1.5 text-xs">
         {/* Imagery Group */}
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1.5" title="Switch background map style">
@@ -651,31 +658,35 @@ export function MapViewport({
           )}
         </MapContainer>
 
-        {/* Clean Bottom-Left Legend Pill */}
-        <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex flex-wrap items-center gap-3 rounded-lg bg-slate-950/85 px-3 py-1.5 text-[11px] text-slate-300 ring-1 ring-slate-800/90 backdrop-blur-xs">
+        {/* Clean Bottom-Left Category Legend Pill */}
+        <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-[400] flex max-w-[calc(100%-12rem)] flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-slate-950/88 px-2.5 py-1.5 text-[11px] text-slate-300 ring-1 ring-slate-800/90 backdrop-blur-xs">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-xs bg-amber-400" />
-            Selected / Before
+            <span className="h-2.5 w-2.5 rounded-xs bg-rose-500" />
+            Infra
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-xs bg-cyan-400" />
-            High-confidence change
+            <span className="h-2.5 w-2.5 rounded-xs bg-amber-500" />
+            Veg Loss
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-xs bg-emerald-500" />
+            Veg Gain
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-xs bg-sky-400" />
-            Moderate change
+            Surface
           </span>
         </div>
 
-        {/* Bottom-Right Zoom & Optimal Scale Guidance Pill */}
-        <div className="absolute right-3 bottom-3 z-[400] flex items-center gap-2 rounded-lg bg-slate-950/85 px-3 py-1.5 text-[11px] text-slate-300 ring-1 ring-slate-800/90 backdrop-blur-xs">
-          <span className="font-mono text-slate-200">Zoom {mapZoom}</span>
+        {/* Top-Right Zoom & Optimal Scale Guidance Pill (avoids attribution collision) */}
+        <div className="absolute top-2.5 right-2.5 z-[400] flex items-center gap-2 rounded-lg bg-slate-950/88 px-2.5 py-1 text-[11px] text-slate-300 ring-1 ring-slate-800/90 backdrop-blur-xs">
+          <span className="font-mono text-slate-200">Z{mapZoom}</span>
           {isOptimalZoom ? (
             <span
               className="text-emerald-300"
               title={`Zoom ${recZoom.min}–${recZoom.max} is optimal for ${tileSpanKm.toFixed(1)} km Sentinel-2 tiles at 10 m/px`}
             >
-              • Optimal (Rec. {recZoom.min}–{recZoom.max})
+              • Optimal ({recZoom.min}–{recZoom.max})
             </span>
           ) : (
             <button
@@ -684,7 +695,7 @@ export function MapViewport({
               title={`Jump to recommended zoom ${recZoom.target} for ${tileSpanKm.toFixed(1)} km tiles`}
               className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-medium text-cyan-300 ring-1 ring-cyan-500/40 transition-colors hover:bg-cyan-500/30"
             >
-              Set Rec. Zoom ({recZoom.target})
+              Zoom {recZoom.target}
             </button>
           )}
         </div>

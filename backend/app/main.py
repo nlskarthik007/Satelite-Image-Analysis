@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 import re
 from typing import Any
@@ -30,7 +29,7 @@ from backend.app.schemas import (
     TileFetchRequest,
     TileFetchResponse,
 )
-from backend.app.services import geo_ops, search_service, stac_fetcher
+from backend.app.services import geo_ops, stac_fetcher
 from ml import infer_cd
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -39,7 +38,6 @@ PREVIEWS_DIR = DATA_DIR / "previews"
 OUTPUTS_DIR = DATA_DIR / "outputs"
 WEIGHTS_PATH = PROJECT_ROOT / "weights" / "siamese_unet.pth"
 SECOND_WEIGHTS_PATH = PROJECT_ROOT / "weights" / "second_siamese_unet.pth"
-FAISS_INDEX_PATH = DATA_DIR / "tiles.faiss"
 STAC_MANIFEST_PATH = PREVIEWS_DIR / "stac_tiles.json"
 STAC_SCENES_MANIFEST_PATH = PREVIEWS_DIR / "stac_scenes.json"
 
@@ -678,83 +676,12 @@ def _register_indexed_tile(result: SearchResult) -> None:
         "after_image_url": after_url,
         "before_path": meta.get("before_path") or meta.get("t1_path"),
         "after_path": meta.get("after_path") or meta.get("t2_path"),
-        "source": str(meta.get("source") or "faiss-index"),
+        "source": str(meta.get("source") or "stac-catalog"),
     }
     _INDEXED_TILES[tile_id] = entry
     loc_key = meta.get("location_key")
     if isinstance(loc_key, str) and loc_key:
         _INDEXED_TILES[loc_key] = entry
-
-
-def _uri_to_static_url(uri: str | None) -> str | None:
-    """Convert a local data/ or tiles/ URI into a /static/... URL when needed."""
-    if not uri:
-        return None
-    if uri.startswith(("http://", "https://", "/static/")):
-        return uri
-    cleaned = uri.replace("\\", "/").lstrip("/")
-    if cleaned.startswith("data/"):
-        cleaned = cleaned[len("data/"):]
-    return f"/static/{cleaned}"
-
-
-def _uri_to_local_path(uri: str | None) -> str | None:
-    """Resolve a local data/ or /static/ URI to a filesystem path under DATA_DIR."""
-    if not uri or uri.startswith(("http://", "https://")):
-        return None
-    cleaned = uri.replace("\\", "/").lstrip("/")
-    for prefix in ("static/", "data/"):
-        if cleaned.startswith(prefix):
-            cleaned = cleaned[len(prefix):]
-    return str(DATA_DIR / cleaned)
-
-
-def _normalize_search_result(item: SearchResult | dict[str, Any]) -> SearchResult:
-    """Normalize a SearchResult or dict from Member 2 into the locked SearchResult schema."""
-    res = item if isinstance(item, SearchResult) else SearchResult(**item)
-    meta = dict(res.metadata or {})
-    raw_a = item.get("image_a_uri") if isinstance(item, dict) else None
-    raw_b = item.get("image_b_uri") if isinstance(item, dict) else None
-    before_url = (
-        res.before_image_url
-        or res.preview_url
-        or _uri_to_static_url(raw_a)
-        or meta.get("before_image_url")
-        or meta.get("preview_url")
-    )
-    after_url = res.after_image_url or _uri_to_static_url(raw_b) or meta.get("after_image_url")
-    acq = res.acquisition_date or meta.get("acquisition_date")
-    cloud = res.cloud_cover if res.cloud_cover is not None else meta.get("cloud_cover_pct")
-
-    meta.setdefault("location_key", res.tile_id)
-    meta.setdefault("location_name", res.tile_id)
-    meta.setdefault("sensor", (item.get("sensor") if isinstance(item, dict) else None) or "Sentinel-2 L2A")
-    if acq is not None:
-        meta.setdefault("acquisition_date", acq)
-    if cloud is not None:
-        meta.setdefault("cloud_cover_pct", cloud)
-    if before_url:
-        meta.setdefault("image_url", before_url)
-        meta.setdefault("before_image_url", before_url)
-    if after_url:
-        meta.setdefault("after_image_url", after_url)
-    if raw_a and not meta.get("before_path"):
-        meta["before_path"] = _uri_to_local_path(raw_a)
-    if raw_b and not meta.get("after_path"):
-        meta["after_path"] = _uri_to_local_path(raw_b)
-
-    normalized = res.model_copy(
-        update={
-            "acquisition_date": acq,
-            "cloud_cover": cloud,
-            "preview_url": res.preview_url or before_url,
-            "before_image_url": before_url,
-            "after_image_url": after_url,
-            "metadata": meta,
-        }
-    )
-    _register_indexed_tile(normalized)
-    return normalized
 
 
 def _resolve_tile_entry(request: ComparisonRequest) -> dict[str, Any]:
@@ -822,38 +749,7 @@ def _resolve_tile_entry(request: ComparisonRequest) -> dict[str, Any]:
 
 
 def _run_search_pipeline(request: SearchRequest) -> list[SearchResult]:
-    """Call RemoteCLIP/FAISS search service when applicable, else global STAC + catalog search."""
-    if not _is_place_query(request.query) and request.bbox is None:
-        search_fn = getattr(search_service, "search_tiles", None) or getattr(
-            search_service, "semantic_search", None
-        )
-        if callable(search_fn):
-            try:
-                sig = inspect.signature(search_fn)
-                params = sig.parameters
-                has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-                if len(params) == 1 and "request" in params and not has_var_kw:
-                    raw = search_fn(request)
-                elif "query" in params or has_var_kw:
-                    candidate_kwargs = {
-                        "query": request.query,
-                        "bbox": request.bbox,
-                        "date_from": request.date_from,
-                        "date_to": request.date_to,
-                        "top_k": request.top_k,
-                    }
-                    call_kwargs = (
-                        candidate_kwargs
-                        if has_var_kw
-                        else {k: v for k, v in candidate_kwargs.items() if k in params}
-                    )
-                    raw = search_fn(**call_kwargs)
-                else:
-                    raw = search_fn(request)
-                return [_normalize_search_result(item) for item in raw]
-            except (NotImplementedError, FileNotFoundError):
-                pass
-
+    """Run global Nominatim + Earth Search STAC + catalog semantic search."""
     return _search_real_catalog(request)
 
 
@@ -1009,19 +905,12 @@ def root_redirect() -> RedirectResponse:
 @app.get("/api/v1/health", response_model=HealthResponse)
 def health_check() -> HealthResponse:
     """Return service health, model availability flags, and indexed tile count."""
-    has_faiss = FAISS_INDEX_PATH.is_file() or any(DATA_DIR.rglob("*.faiss"))
     searchable_count = len(_REAL_STAC_TILES) + len(_STAC_TILES) + len(_DYNAMIC_STAC_SCENES)
-    count_fn = getattr(search_service, "get_indexed_count", None)
-    if callable(count_fn):
-        try:
-            searchable_count = int(count_fn())
-        except (NotImplementedError, FileNotFoundError):
-            pass
     return HealthResponse(
         status="ok",
         models={
             "siamese_unet": WEIGHTS_PATH.is_file(),
-            "remote_clip": has_faiss,
+            "second_siamese_unet": SECOND_WEIGHTS_PATH.is_file(),
         },
         indexed_tiles_count=searchable_count,
     )

@@ -11,7 +11,7 @@ class HealthResponse(BaseModel):
     status: str = Field(default="ok", description="Overall service status.")
     models: dict[str, bool] = Field(
         default_factory=dict,
-        description="Loaded status flags for siamese_unet and remote_clip.",
+        description="Loaded status flags for siamese_unet and second_siamese_unet.",
     )
     indexed_tiles_count: int = Field(
         default=0,

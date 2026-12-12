@@ -4,6 +4,9 @@ import {
   Columns2,
   Layers,
   Map as MapIcon,
+  PanelLeft,
+  PanelRight,
+  Printer,
   SplitSquareHorizontal,
 } from 'lucide-react'
 import { InspectorPanel } from './components/InspectorPanel'
@@ -30,6 +33,7 @@ import {
   getGeometryBounds,
   RECOMMENDED_TILE_SPAN_KM,
 } from './utils/geo'
+import { printComparisonReport } from './utils/reportPrint'
 
 const DEFAULT_AOI_BBOX: BoundingBox = [77.55, 12.92, 77.65, 13.02]
 
@@ -76,6 +80,8 @@ export function App() {
 
   const [fitRequestToken, setFitRequestToken] = useState<number>(0)
   const [focusBoundsOverride, setFocusBoundsOverride] = useState<LeafletBoundsTuple | null>(null)
+  const [showSearchPanel, setShowSearchPanel] = useState<boolean>(true)
+  const [showInspectorPanel, setShowInspectorPanel] = useState<boolean>(true)
   const currentMapBboxRef = useRef<BoundingBox | null>(null)
   const searchAbortRef = useRef<AbortController | null>(null)
   const compareAbortRef = useRef<AbortController | null>(null)
@@ -380,20 +386,29 @@ export function App() {
       : 'Service Offline'
 
   return (
-    <div className="flex min-h-screen w-full flex-col bg-slate-950 text-slate-100 lg:h-screen lg:overflow-hidden">
+    <div className="flex min-h-screen w-full flex-col overflow-x-hidden bg-slate-950 text-slate-100 md:h-screen md:overflow-hidden">
       {/* Top Workstation Header */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-800/80 bg-slate-950 px-4">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-cyan-500/12 ring-1 ring-cyan-500/35">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-800/80 bg-slate-950 px-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowSearchPanel((v) => !v)}
+            title={showSearchPanel ? 'Hide search sidebar' : 'Show search sidebar'}
+            className={`hidden h-8 w-8 shrink-0 items-center justify-center rounded-md border transition-colors lg:inline-flex ${
+              showSearchPanel
+                ? 'border-slate-700/80 bg-slate-900 text-cyan-300'
+                : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <PanelLeft className="h-4 w-4" />
+          </button>
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-cyan-500/12 ring-1 ring-cyan-500/35">
             <Layers className="h-4 w-4 text-cyan-400" />
           </div>
           <div className="min-w-0">
             <h1 className="truncate text-sm font-semibold tracking-tight text-slate-100">
               Satellite Image Search &amp; Change Analysis
             </h1>
-            <p className="hidden truncate text-[11px] text-slate-400 sm:block">
-              Search satellite scenes, compare dates, and inspect detected changes
-            </p>
           </div>
         </div>
 
@@ -450,21 +465,53 @@ export function App() {
           </button>
         </div>
 
-        {/* Clean Service Status Pill */}
-        <div
-          className="flex items-center gap-2 rounded-full bg-slate-900/90 px-3 py-1.5 text-xs text-slate-300 ring-1 ring-slate-800"
-          title={backendStatus.message}
-        >
-          <span
-            className={`h-2 w-2 rounded-full ${
-              !backendStatus.checked
-                ? 'bg-amber-400'
-                : backendStatus.ok
-                  ? 'bg-emerald-400'
-                  : 'bg-rose-400'
+        {/* Clean Service Status Pill + Print Report + Inspector Toggle */}
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={!comparison}
+            onClick={() => {
+              if (!comparison) return
+              printComparisonReport({
+                comparison,
+                t1Scene,
+                t2Scene,
+                confidenceThreshold,
+              })
+            }}
+            title="Print or save the current change analysis report as PDF"
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-900 px-2.5 py-1 text-xs font-medium text-cyan-300 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Print PDF</span>
+          </button>
+          <div
+            className="flex items-center gap-2 rounded-full bg-slate-900/90 px-2.5 py-1 text-xs text-slate-300 ring-1 ring-slate-800"
+            title={backendStatus.message}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                !backendStatus.checked
+                  ? 'bg-amber-400'
+                  : backendStatus.ok
+                    ? 'bg-emerald-400'
+                    : 'bg-rose-400'
+              }`}
+            />
+            <span className="hidden font-medium sm:inline">{statusLabel}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowInspectorPanel((v) => !v)}
+            title={showInspectorPanel ? 'Hide change inspector' : 'Show change inspector'}
+            className={`hidden h-8 w-8 shrink-0 items-center justify-center rounded-md border transition-colors lg:inline-flex ${
+              showInspectorPanel
+                ? 'border-slate-700/80 bg-slate-900 text-cyan-300'
+                : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
             }`}
-          />
-          <span className="font-medium">{statusLabel}</span>
+          >
+            <PanelRight className="h-4 w-4" />
+          </button>
         </div>
       </header>
 
@@ -487,9 +534,10 @@ export function App() {
       </div>
 
       {/* Main 3-Pane Geospatial Workbench */}
-      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
         {/* Left Sidebar: SearchPanel */}
-        <SearchPanel
+        {showSearchPanel && (
+          <SearchPanel
           filters={filters}
           results={scenes}
           loading={searchLoading}
@@ -509,9 +557,10 @@ export function App() {
           onRunComparison={handleRunComparison}
           onCaptureMapAoi={handleCaptureMapAoi}
         />
+        )}
 
         {/* Center Main Canvas: MapViewport & SwipeCompare */}
-        <main className="flex min-h-[480px] min-w-0 flex-1 flex-col bg-slate-950 lg:min-h-0">
+        <main className="flex min-h-[380px] min-w-0 flex-1 flex-col overflow-hidden bg-slate-950 md:min-h-0">
           {viewMode === 'map' && (
             <div className="min-h-0 flex-1">
               <MapViewport
@@ -583,18 +632,20 @@ export function App() {
         </main>
 
         {/* Right Sidebar: InspectorPanel */}
-        <InspectorPanel
-          comparison={comparison}
-          t1Scene={t1Scene}
-          t2Scene={t2Scene}
-          loading={comparisonLoading}
-          error={comparisonError}
-          confidenceThreshold={confidenceThreshold}
-          selectedRegionId={selectedRegionId}
-          onThresholdChange={setConfidenceThreshold}
-          onSelectRegion={handleSelectRegion}
-          onRetryComparison={handleRunComparison}
-        />
+        {showInspectorPanel && (
+          <InspectorPanel
+            comparison={comparison}
+            t1Scene={t1Scene}
+            t2Scene={t2Scene}
+            loading={comparisonLoading}
+            error={comparisonError}
+            confidenceThreshold={confidenceThreshold}
+            selectedRegionId={selectedRegionId}
+            onThresholdChange={setConfidenceThreshold}
+            onSelectRegion={handleSelectRegion}
+            onRetryComparison={handleRunComparison}
+          />
+        )}
       </div>
     </div>
   )

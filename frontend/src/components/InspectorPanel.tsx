@@ -6,10 +6,12 @@ import {
   ImageOff,
   Loader2,
   MapPin,
+  Printer,
   SlidersHorizontal,
 } from 'lucide-react'
 import type { ChangeCategory, ChangeFeature, ComparisonAnalysis, SatelliteScene } from '../types'
 import { formatAreaSqM } from '../utils/geo'
+import { printComparisonReport } from '../utils/reportPrint'
 
 const CATEGORY_META: Record<
   ChangeCategory,
@@ -255,16 +257,31 @@ export function InspectorPanel({
       : null
 
   return (
-    <aside className="flex w-full shrink-0 flex-col border-t border-slate-800/70 bg-slate-900/50 lg:h-full lg:w-[320px] lg:border-t-0 lg:border-l">
+    <aside className="flex max-h-[44vh] w-full shrink-0 flex-col overflow-x-hidden border-t border-slate-800/70 bg-slate-900/50 lg:h-full lg:max-h-none lg:w-[295px] lg:border-t-0 lg:border-l xl:w-[325px]">
       {/* Header */}
-      <div className="border-b border-slate-800/70 px-4 py-3">
-        <h2 className="text-sm font-semibold text-slate-100">Change Inspector</h2>
-        <p className="text-xs text-slate-400">
-          Review detected changes and filter by confidence
-        </p>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/70 px-3.5 py-2.5">
+        <h2 className="text-xs font-semibold tracking-wide text-slate-100 uppercase">Change Inspector</h2>
+        {comparison && (
+          <button
+            type="button"
+            onClick={() =>
+              printComparisonReport({
+                comparison,
+                t1Scene,
+                t2Scene,
+                confidenceThreshold,
+              })
+            }
+            title="Print or save the change analysis report as a PDF"
+            className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 ring-1 ring-cyan-500/35 transition-colors hover:bg-cyan-500/25"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Print PDF
+          </button>
+        )}
       </div>
 
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-3.5">
         {loading && (
           <div className="flex items-center gap-2.5 rounded-lg bg-cyan-500/10 px-3 py-2.5 text-xs text-cyan-200 ring-1 ring-cyan-500/30">
             <Loader2 className="h-4 w-4 shrink-0 animate-spin text-cyan-400" />
